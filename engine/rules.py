@@ -91,9 +91,14 @@ class Track:
         if self.stems is None: return None
         x = self.stems["vocals"]; h = self.stem_hop; ref = np.percentile(x, 95) + 1e-6
         on = x > 0.2 * ref; bar_n = int(self.grid.bar / h)
-        a, b = max(0, int((t - win) / h)), min(len(x) - bar_n, int((t + win) / h))
-        for i in range(a, b):
-            if on[i] and not on[max(0, i - 1)] and on[i:i + bar_n].mean() > 0.6 and on[max(0, i - bar_n):i].mean() < 0.3:
+        if bar_n <= 0 or h <= 0: return None
+        a = max(0, int(np.floor((t - win) / h + 1e-9)))
+        b = min(len(x) - bar_n, int(np.floor((t + win) / h + 1e-9)) + 1)  # closed end: a frame at t+win counts
+        for i in range(a, max(a, b)):
+            prev = on[max(0, i - bar_n):i]
+            prev_mean = 0.0 if len(prev) == 0 else float(prev.mean())  # nothing before frame 0 counts as quiet
+            rising = bool(on[i]) and (i == 0 or not bool(on[i - 1]))
+            if rising and float(on[i:i + bar_n].mean()) > 0.6 and prev_mean < 0.3:
                 return i * h
         return None
     def boundary_prob(self, t):
