@@ -17,7 +17,7 @@ def load(nn):
 
 def first_sung(w, min_run=4, gap=3.0):
     """first word that starts a run of >= min_run words with gaps < gap s (skips lone tags/ad-libs)"""
-    ws = [x for x in w["words"] if x.get("score", 1) > 0.2 and norm(x["word"])]
+    ws = sorted((x for x in w["words"] if x.get("score", 1) > 0.2 and norm(x["word"])), key=lambda x: (x["start"], x.get("end", x["start"])))
     for i in range(len(ws) - min_run + 1):
         run = ws[i:i + min_run]
         if all(run[k + 1]["start"] - run[k]["end"] < gap for k in range(min_run - 1)): return ws[i]["start"]
@@ -67,7 +67,12 @@ def vocal_drop_bar(w, g, near, win=2):
     s = w.get("stems")
     if not s: return None
     v = s["vocals"]; h = float(s["hop_s"]); ref = np.percentile(v, 95) + 1e-9
-    frac = lambda j: float(np.mean(v[max(0, int((g["t1"] + j * g["bar_s"]) / h)):max(1, int((g["t1"] + (j + 1) * g["bar_s"]) / h))] > 0.2 * ref))
+    def frac(j):
+        t0 = g["t1"] + j * g["bar_s"]; t1 = t0 + g["bar_s"]
+        if h <= 0 or t1 <= 0 or t0 >= len(v) * h: return 0.0  # outside the stem is silence, not the first frame
+        a, b = max(0, int(t0 / h)), min(len(v), int(t1 / h))
+        if b <= a: return 0.0
+        return float(np.mean(v[a:b] > 0.2 * ref))
     for j in range(near - win, near + win + 1):
         if frac(j - 1) > 0.35 and frac(j) < 0.2 and frac(j + 1) < 0.2: return j
     return None

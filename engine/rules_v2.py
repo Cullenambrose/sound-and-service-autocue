@@ -72,10 +72,10 @@ def build(d, nn, lead, exit_lead=None):
     out["H"] = cue("H", jH, cH, wH)
     if jB is not None:
         # A rule (Cullen, Oct 15 10:13): 8 bars before vocal START ("8BS"); if that is before the track / first downbeat, 4 bars ("4BS"); else empty
-        first_db = math.ceil((0 - g["t1"]) / g["bar_s"] - 1e-6)   # first full bar inside the track
+        first_db = math.ceil((0 - g["t1"]) / g["bar_s"] - 1e-6)   # first full bar inside the track (may be < 0)
         for nbars in (8, 4, 2, 1):
             jA = jB - nbars
-            if jA >= first_db and jA >= 0 - 0: break
+            if jA >= first_db: break
         else: jA = None
         if jA is None: out["A"] = cue("A", None, 0, "not even 1 bar fits before START", ["needs review: no room for A"])
         else:
@@ -100,6 +100,7 @@ def build(d, nn, lead, exit_lead=None):
     for s, c in out.items():
         c["time"] = None if c["bar"] is None else round(g["t1"] + c["bar"] * g["bar_s"] - g["offset_ms"] / 1000, 3)  # Serato timeline
         c["name"] = {"A": f"{c.get('bars_before', '')}BS", "B": "START", "C": "1st Chorus", "D": "Last Chorus", "G": "GO", "H": "EXIT"}[s]
+        if c["bar"] is not None and len(c["name"]) > 10: c["flags"].append("label over 10 characters")  # SPEC 3.4; "Last Chorus" is 11
         c["downbeat"] = c["bar"] is not None  # bar-snapped on the Serato grid
         if c["time"] is not None and c["time"] < 0: c["flags"].append("before track start")
         if c["bar"] is None: c["status"] = "empty"
