@@ -133,6 +133,56 @@ struct NativeLibraryInbox: Decodable {
         }
     }
 }
+struct NativeReassociationRequest: Codable, Equatable {
+    let requestId: String
+    let datasetId: String
+    let rootId: String
+    let baseRevision: Int
+    let path: String
+    func validate(dataset: String) throws {
+        guard datasetId == dataset, !dataset.isEmpty, !requestId.isEmpty, !rootId.isEmpty,
+              baseRevision >= 0, baseRevision < Int.max, path.hasPrefix("/"),
+              !path.utf8.contains(0) else {
+            throw nativeWorkflowError("Folder reconnection identity, revision or absolute replacement path is invalid.")
+        }
+    }
+    func data(dataset: String) throws -> Data {
+        try validate(dataset: dataset)
+        let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase; encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self)
+    }
+}
+struct NativePendingReassociation: Codable {
+    let request: NativeReassociationRequest
+    let originalPath: String
+    var rejected = false
+}
+struct NativeReassociationReceipt: Decodable {
+    let ok: Bool
+    let requestId: String
+    let datasetId: String
+    let rootId: String
+    let baseRevision: Int
+    let path: String
+    let jobId: String
+    func validate(_ request: NativeReassociationRequest, dataset: String) throws {
+        try request.validate(dataset: dataset)
+        guard ok, requestId == request.requestId, datasetId == request.datasetId, rootId == request.rootId,
+              baseRevision == request.baseRevision, path == request.path, !jobId.isEmpty else {
+            throw nativeWorkflowError("Folder verification admission did not match the retained request. Retry exact recovery.")
+        }
+    }
+}
+struct NativeReassociationAdmission: Codable {
+    let request: NativeReassociationRequest
+    let jobId: String
+}
+struct NativeScanResult: Decodable {
+    let rootId: String?
+    let reassociated: Bool?
+    let verifiedFiles: Int?
+}
+
 struct NativeRootMonitor: Decodable {
     let rootId: String
     let enabled: Int
@@ -368,14 +418,21 @@ struct NativeWorkflowJournal: Codable {
     var pendingEdit: NativePendingEdit?
     var pendingInboxReview: NativePendingInboxReview?
     var pendingMonitor: NativePendingMonitor?
+    var pendingReassociation: NativePendingReassociation?
+    var lastReassociation: NativeReassociationAdmission?
     var saved: [NativeSavedCrate] = []
     func validatePendingOperations(dataset: String) throws {
         guard schemaVersion == 1, datasetId == dataset,
-              [pending != nil, pendingEdit != nil, pendingInboxReview != nil, pendingMonitor != nil].filter({ $0 }).count <= 1 else {
+              [pending != nil, pendingEdit != nil, pendingInboxReview != nil, pendingMonitor != nil, pendingReassociation != nil].filter({ $0 }).count <= 1 else {
             throw nativeWorkflowError("Recovery journal belongs to another dataset/version or contains overlapping mutations.")
         }
         if let pendingInboxReview { try pendingInboxReview.request.validate(dataset: dataset) }
         if let pendingMonitor { try pendingMonitor.request.validate(dataset: dataset) }
+        if let pendingReassociation { try pendingReassociation.request.validate(dataset: dataset) }
+        if let lastReassociation {
+            try lastReassociation.request.validate(dataset: dataset)
+            guard !lastReassociation.jobId.isEmpty else { throw nativeWorkflowError("Retained folder verification job identity is invalid.") }
+        }
     }
 }
 
@@ -571,6 +628,72 @@ enum NativeSeratoPlaylist {
     }
 }
 
+enum NativeDJXMLTarget: String, CaseIterable {
+    case rekordbox, djay
+    var buttonTitle: String { self == .rekordbox ? "Export to rekordbox…" : "Export for djay (XML)…" }
+    var instructions: String {
+        self == .rekordbox
+        ? "In rekordbox, select this file as the imported rekordbox XML library, then import its playlist. Confirm track order and playback before the gig."
+        : "In djay Pro, open External Apps and configure its Rekordbox XML source with this file. Requires a version with External Apps support. Confirm playlist order and playback before the gig."
+    }
+}
+
+enum NativeRekordboxXML {
+    static func filename(for name: String) -> String { String(NativeSeratoCrate.filename(for: name).dropLast(6)) + ".xml" }
+    private static func attribute(_ text: String) throws -> String {
+        var output = ""
+        for scalar in text.unicodeScalars {
+            let n = scalar.value
+            guard n == 9 || n == 10 || n == 13 || (0x20...0xD7FF).contains(n) || (0xE000...0xFFFD).contains(n) || (0x10000...0x10FFFF).contains(n) else {
+                throw nativeWorkflowError("Playlist text contains a character unsupported by XML 1.0. Correct the name before exporting.")
+            }
+            switch n {
+            case 38: output += "&amp;"
+            case 60: output += "&lt;"
+            case 62: output += "&gt;"
+            case 34: output += "&quot;"
+            case 39: output += "&apos;"
+            case 9: output += "&#x9;"
+            case 10: output += "&#xA;"
+            case 13: output += "&#xD;"
+            default: output.unicodeScalars.append(scalar)
+            }
+        }
+        return output
+    }
+    static func data(_ manifest: NativeExportManifest) throws -> Data {
+        _ = try NativeSeratoPlaylist.data(manifest)
+        guard manifest.schemaVersion == 1, !manifest.datasetId.isEmpty, !manifest.crate.id.isEmpty,
+              manifest.crate.revision > 0, !manifest.crate.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              manifest.entries.count <= 1000 else { throw nativeWorkflowError("XML export requires a supported, complete verified crate of at most 1000 entries.") }
+        var ids: [Data: Int] = [:]
+        var paths: [String] = []
+        var keys: [Int] = []
+        for entry in manifest.entries {
+            guard let path = entry.path else { throw nativeWorkflowError("Verified XML entry has no exact file path.") }
+            let identity = Data(path.utf8)
+            if ids[identity] == nil { paths.append(path); ids[identity] = paths.count }
+            keys.append(ids[identity]!)
+        }
+        let allowed = CharacterSet(charactersIn: "/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n"
+        xml += "  <PRODUCT Name=\"BOOTH BUDDY\" Version=\"1\" Company=\"BOOTH BUDDY\"/>\n  <COLLECTION Entries=\"\(paths.count)\">\n"
+        for (index, path) in paths.enumerated() {
+            guard let encoded = path.addingPercentEncoding(withAllowedCharacters: allowed) else { throw nativeWorkflowError("The selected file path cannot be represented as a file URI.") }
+            var name = path.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+            if let dot = name.lastIndex(of: "."), dot != name.startIndex, dot != name.index(before: name.endIndex) { name = String(name[..<dot]) }
+            xml += "    <TRACK TrackID=\"\(index + 1)\" Name=\"\(try attribute(name))\" Location=\"\(try attribute("file://localhost" + encoded))\"/>\n"
+        }
+        xml += "  </COLLECTION>\n  <PLAYLISTS>\n    <NODE Type=\"0\" Name=\"ROOT\" Count=\"1\">\n"
+        xml += "      <NODE Type=\"1\" Name=\"\(try attribute(manifest.crate.name))\" Entries=\"\(keys.count)\" KeyType=\"0\">\n"
+        for key in keys { xml += "        <TRACK Key=\"\(key)\"/>\n" }
+        xml += "      </NODE>\n    </NODE>\n  </PLAYLISTS>\n</DJ_PLAYLISTS>\n"
+        let data = Data(xml.utf8)
+        guard data.count <= 64 * 1024 * 1024 else { throw nativeWorkflowError("XML playlist exceeds the supported size.") }
+        return data
+    }
+}
+
 enum NativeSeratoCrate {
     static func isSubcratesDestination(_ destination: URL) -> Bool {
         destination.deletingLastPathComponent().lastPathComponent.lowercased() == "subcrates"
@@ -734,6 +857,12 @@ struct ScanJob: Decodable, Identifiable {
     let scanned: Int
     let errors: Int
     let error: String?
+    let operation: String?
+    let rootId: String?
+    let result: NativeScanResult?
+    var verifiedReassociation: Bool {
+        operation == "reassociate" && status == "completed" && !(rootId ?? "").isEmpty && result?.rootId == rootId && result?.reassociated == true && (result?.verifiedFiles ?? 0) > 0
+    }
     var active: Bool { ["queued", "running", "cancelling"].contains(status) }
 }
 
@@ -953,6 +1082,7 @@ final class BackendController: NSObject, ObservableObject, WKNavigationDelegate,
     private var simulatedEditAcknowledgementLoss = false
     private var simulatedInboxAcknowledgementLoss = false
     private var simulatedMonitorAcknowledgementLoss = false
+    private var simulatedReassociationAcknowledgementLoss = false
     @Published private(set) var nativeWorkspaceRevision = 0
 
     func makeWebView() -> WKWebView {
@@ -1476,7 +1606,12 @@ final class BackendController: NSObject, ObservableObject, WKNavigationDelegate,
             let progress = row["progress"] as? [String: Any] ?? [:]
             return ScanJob(id: id, path: row["path"] as? String ?? "", status: status,
                            scanned: progress["scanned"] as? Int ?? 0, errors: progress["errors"] as? Int ?? 0,
-                           error: row["error"] as? String)
+                           error: row["error"] as? String, operation: row["operation"] as? String,
+                           rootId: row["root_id"] as? String,
+                           result: (row["result"] as? [String: Any]).flatMap { value in
+                               guard let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+                               return try? Self.decodeNative(NativeScanResult.self, data)
+                           })
         }
     }
 
@@ -1733,6 +1868,7 @@ struct CratesDetailEditor: View {
         NativeEditRecoveryView(controller: controller)
         NativeInboxReviewRecoveryView(controller: controller)
         NativeMonitorRecoveryView(controller: controller)
+        NativeReassociationRecoveryView(controller: controller)
         NativeSavedPlansView(controller: controller)
         NativeExportHistoryView(controller: controller)
         NativeCrateManager(controller: controller)
@@ -1787,6 +1923,7 @@ struct LibraryDetailEditor: View {
         NativeEditRecoveryView(controller: controller)
         NativeInboxReviewRecoveryView(controller: controller)
         NativeMonitorRecoveryView(controller: controller)
+        NativeReassociationRecoveryView(controller: controller)
         NativeLibraryIndexView(controller: controller)
         CatalogSearchView(controller: controller)
         NativeDetailBoundaryNote(
@@ -2277,6 +2414,7 @@ struct PlannerBuilderCard: View {
             NativeEditRecoveryView(controller: controller)
             NativeInboxReviewRecoveryView(controller: controller)
             NativeMonitorRecoveryView(controller: controller)
+            NativeReassociationRecoveryView(controller: controller)
             NativeSavedPlansView(controller: controller)
         }
         .onChange(of: eventJSON) { _ in invalidate() }
@@ -2940,6 +3078,7 @@ struct NativeLibraryIndexView: View {
     @State private var checkedAt: Date?
     @State private var reviewFile: NativeInboxFile?
     @State private var monitorSelection: NativeMonitorSelection?
+    @State private var reconnectRoot: NativeIndexedRoot?
     private var visible: [NativeInboxFile] { inbox?.visibleItems(view: filter, query: query, rootId: selectedRoot) ?? [] }
 
     var body: some View {
@@ -2979,6 +3118,7 @@ struct NativeLibraryIndexView: View {
         }
         .sheet(item: $reviewFile) { file in NativeInboxReviewConfirmation(controller: controller, file: file) }
         .sheet(item: $monitorSelection) { selection in NativeMonitorConfirmation(controller: controller, selection: selection) }
+        .sheet(item: $reconnectRoot) { root in NativeReassociationConfirmation(controller: controller, root: root) }
         .task(id: "\(expanded)-\(attempt)-\(controller.nativeWorkspaceRevision)") {
             guard expanded else { return }
             let current = UUID(); readId = current; loading = true; message = ""
@@ -3002,6 +3142,11 @@ struct NativeLibraryIndexView: View {
             Text(root.path).font(.caption).textSelection(.enabled)
             Text("Published scan revision \(root.scanRevision)").font(.caption2).foregroundStyle(.secondary)
             if !root.availabilityError.isEmpty { Text(root.availabilityError).font(.caption).foregroundStyle(.orange) }
+            if root.state == "offline" {
+                Button("Reconnect moved folder…") { reconnectRoot = root }
+                    .accessibilityIdentifier("reconnect-review-\(root.id)")
+                    .disabled(loading || controller.approvalBusy || controller.hasPendingNativeOperation || controller.workflowJournal == nil)
+            }
             if let inbox {
                 let monitor = inbox.monitors.first { $0.rootId == root.id }
                 Text(monitor.map { "Monitoring: \($0.enabled == 1 ? "On" : "Off") · every \($0.intervalS) seconds · revision \($0.revision)" } ?? "Monitoring: Off · not configured")
@@ -3274,8 +3419,140 @@ extension BackendController {
     }
 }
 
+struct NativeReassociationConfirmation: View {
+    @ObservedObject var controller: BackendController
+    let root: NativeIndexedRoot
+    @Environment(\.dismiss) private var dismiss
+    @State private var replacement = ""
+    @State private var message = ""
+    @State private var admittedJob: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Reconnect moved folder").font(.title2.weight(.semibold))
+            Text("Indexed folder: \(root.path)").font(.caption).textSelection(.enabled)
+            Text("Root \(root.id) · scan revision \(root.scanRevision) · \(root.state)").font(.caption)
+            Text("Choose the replacement for this offline folder. The existing service will verify required relative paths and hash every required file before atomically changing its app-owned folder association. Changed, missing or unprovable files fail verification. Audio is neither moved nor edited. Enabled monitoring follows this indexed root after successful reconnection. Regenerate exports for the new paths.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Replacement folder").font(.caption.weight(.semibold))
+            HStack {
+                TextField("Absolute replacement folder path", text: $replacement).textFieldStyle(.roundedBorder).accessibilityIdentifier("reconnect-path")
+                    .disabled(controller.approvalBusy || controller.hasPendingNativeOperation || admittedJob != nil)
+                Button("Choose…") {
+                    let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
+                    panel.allowsMultipleSelection = false; panel.canCreateDirectories = false
+                    panel.title = "Choose the replacement for this offline indexed folder"
+                    if panel.runModal() == .OK, let url = panel.url { replacement = url.path }
+                }.accessibilityIdentifier("reconnect-choose").disabled(controller.approvalBusy || controller.hasPendingNativeOperation || admittedJob != nil)
+            }
+            if !replacement.isEmpty {
+                Text(replacement).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("reconnect-full-path")
+            }
+            Text("Admission queues a verification job; it does not prove completion. After closing, inspect Recent scans, then refresh index evidence. A cancelled or failed job keeps the original association.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Close") { dismiss() }.disabled(controller.approvalBusy)
+                Button("Verify and reconnect") {
+                    message = ""
+                    Task {
+                        do { admittedJob = try await controller.saveNativeReassociation(root, replacement: replacement) }
+                        catch { message = error.localizedDescription }
+                    }
+                }.buttonStyle(.borderedProminent).tint(BoothBrand.teal).accessibilityIdentifier("reconnect-save")
+                    .disabled(!replacement.hasPrefix("/") || root.state != "offline" || admittedJob != nil || controller.approvalBusy || controller.hasPendingNativeOperation || controller.workflowJournal == nil)
+            }
+            if let admittedJob { Text("Verification job admitted: \(admittedJob). Check its completed result before treating the folder as reconnected.").font(.caption).accessibilityIdentifier("reconnect-admitted") }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red).accessibilityIdentifier("reconnect-error") }
+        }.padding(24).frame(width: 560)
+    }
+}
+
+struct NativeReassociationRecoveryView: View {
+    @ObservedObject var controller: BackendController
+    @State private var message = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let pending = controller.workflowJournal?.pendingReassociation {
+                Text(pending.rejected ? "Folder reconnection rejected" : "Folder reconnection needs reconciliation")
+                    .font(.headline).accessibilityIdentifier("reconnect-pending")
+                Text("\(pending.originalPath) → \(pending.request.path)").font(.caption).textSelection(.enabled)
+                Text("Root \(pending.request.rootId) · revision \(pending.request.baseRevision) · request \(pending.request.requestId)").font(.caption)
+                Text(pending.rejected ? "Discard the rejected request and refresh before reviewing again." : "Retry the exact retained admission request. A previously admitted job may already be running or finished; do not submit a replacement.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(pending.rejected ? "Discard rejected reconnection" : "Retry exact folder reconnection") {
+                    message = ""
+                    Task {
+                        do {
+                            if pending.rejected { try controller.discardRejectedNativeReassociation() }
+                            else { _ = try await controller.retryNativeReassociation() }
+                        } catch { message = error.localizedDescription }
+                    }
+                }.accessibilityIdentifier("reconnect-retry").disabled(controller.approvalBusy)
+            }
+            if let last = controller.workflowJournal?.lastReassociation {
+                Text("Most recent folder verification job: \(last.jobId)").font(.caption).textSelection(.enabled).accessibilityIdentifier("reconnect-last-job")
+                Text("Admission is not completion. Inspect Recent scans for verified publication or a failure, then refresh index evidence.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
+        }
+    }
+}
+
+extension BackendController {
+    func saveNativeReassociation(_ root: NativeIndexedRoot, replacement: String) async throws -> String {
+        guard root.state == "offline", !approvalBusy, !hasPendingNativeOperation, var journal = workflowJournal else {
+            throw nativeWorkflowError("Only an offline indexed folder can be reconnected. Refresh and resolve pending recovery first.")
+        }
+        let request = NativeReassociationRequest(requestId: UUID().uuidString.lowercased(), datasetId: datasetID,
+                                                rootId: root.id, baseRevision: root.scanRevision, path: replacement)
+        try request.validate(dataset: datasetID)
+        journal.pendingReassociation = NativePendingReassociation(request: request, originalPath: root.path)
+        try persistWorkflowJournal(journal)
+        return try await retryNativeReassociation()
+    }
+    func retryNativeReassociation() async throws -> String {
+        guard !approvalBusy, let pending = workflowJournal?.pendingReassociation, !pending.rejected else {
+            throw nativeWorkflowError("There is no retryable folder reconnection admission.")
+        }
+        approvalBusy = true
+        defer { approvalBusy = false }
+        do {
+            let raw = try await nativeBytes("api/catalog/scan", bodyData: pending.request.data(dataset: datasetID))
+            let receipt = try Self.decodeNative(NativeReassociationReceipt.self, raw)
+            try receipt.validate(pending.request, dataset: datasetID)
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--ui-testing"), args.contains("--synthetic-data"), args.contains("--test-drop-reconnect-ack"), !simulatedReassociationAcknowledgementLoss {
+                simulatedReassociationAcknowledgementLoss = true
+                throw nativeWorkflowError("Verification admission response interrupted. Close this review and retry the retained request from recovery.")
+            }
+            guard var journal = workflowJournal, journal.pendingReassociation?.request == pending.request else {
+                throw nativeWorkflowError("Folder reconnection recovery changed unexpectedly. Reopen before continuing.")
+            }
+            journal.lastReassociation = NativeReassociationAdmission(request: pending.request, jobId: receipt.jobId)
+            journal.pendingReassociation = nil
+            try persistWorkflowJournal(journal)
+            nativeWorkspaceRevision += 1
+            return receipt.jobId
+        } catch {
+            let failure = error as NSError
+            if failure.domain == "BOOTHBUDDY", [400, 409].contains(failure.code), var journal = workflowJournal {
+                journal.pendingReassociation?.rejected = true
+                try persistWorkflowJournal(journal)
+            }
+            throw error
+        }
+    }
+    func discardRejectedNativeReassociation() throws {
+        guard !approvalBusy, var journal = workflowJournal, journal.pendingReassociation?.rejected == true else {
+            throw nativeWorkflowError("An uncertain folder admission must be reconciled, not discarded.")
+        }
+        journal.pendingReassociation = nil
+        try persistWorkflowJournal(journal)
+        nativeWorkspaceRevision += 1
+    }
+}
+
 struct ScanProgressView: View {
-    let controller: BackendController
+    @ObservedObject var controller: BackendController
     let trigger: String
     @State private var jobs: [ScanJob] = []
     @State private var message = ""
@@ -3314,7 +3591,7 @@ struct ScanProgressView: View {
                 }
             }
         }
-        .task(id: "\(trigger)\u{0}\(retry)") {
+        .task(id: "\(trigger)\u{0}\(retry)\u{0}\(controller.nativeWorkspaceRevision)") {
             do {
                 repeat {
                     jobs = try await controller.scanJobs()
@@ -3339,6 +3616,15 @@ struct ScanProgressView: View {
                     .accessibilityIdentifier("scan-status-\(job.status)")
                 Text(job.path).font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(2).textSelection(.enabled)
+                if job.operation == "reassociate" {
+                    Text("Folder reconnection verification · root \(job.rootId ?? "unavailable")").font(.caption2)
+                    if job.verifiedReassociation {
+                        Text("Verified reconnection published · \(job.result?.verifiedFiles ?? 0) required file(s). Refresh index evidence.")
+                            .font(.caption).foregroundStyle(BoothBrand.teal).accessibilityIdentifier("reconnect-job-verified")
+                    } else if job.status == "completed" {
+                        Text("No matching verified reconnection result was returned. Refresh before relying on this folder.").font(.caption).foregroundStyle(.orange)
+                    }
+                }
                 if let error = job.error, !error.isEmpty {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
@@ -3686,6 +3972,27 @@ extension BackendController {
         return destination
     }
 
+    func saveNativeDJXML(_ preview: NativeExportPreview, target: NativeDJXMLTarget) async throws -> URL? {
+        guard let window = NSApp.keyWindow else { return nil }
+        let panel = NSSavePanel()
+        panel.title = target == .rekordbox ? "Export to rekordbox" : "Export for djay"
+        panel.prompt = "Export"
+        panel.allowedContentTypes = [.xml]
+        panel.nameFieldStringValue = NativeRekordboxXML.filename(for: preview.manifest.crate.name)
+        panel.message = "Save a new XML playlist. Existing files will not be replaced. " + target.instructions
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--ui-testing"), args.contains("--synthetic-data") { panel.directoryURL = URL(fileURLWithPath: dataPath) }
+        let answer = await withCheckedContinuation { continuation in
+            panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+        }
+        guard answer == .OK, let destination = panel.url else { return nil }
+        guard destination.pathExtension.lowercased() == "xml" else { throw nativeWorkflowError("Choose a new .xml file for the playlist.") }
+        _ = try await verifiedNativeExport(preview)
+        let xml = try NativeRekordboxXML.data(preview.manifest)
+        try writeNativeZIP(xml, to: destination, replaceExisting: false)
+        return destination
+    }
+
     func nativeExportHistory() async throws -> NativeExportHistory {
         let raw = try await nativeBytes("api/catalog/personal/exports")
         return try Self.decodeNative(NativeExportHistory.self, raw)
@@ -3718,7 +4025,7 @@ extension BackendController {
         try handle.synchronize()
         let published = replaceExisting ? rename(temporary.path, destination.path) : link(temporary.path, destination.path)
         guard published == 0 else {
-            if !replaceExisting && errno == EEXIST { throw nativeWorkflowError("The destination already exists. Choose a new crate filename.") }
+            if !replaceExisting && errno == EEXIST { throw nativeWorkflowError("The destination already exists. Choose a new export filename.") }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
     }
@@ -4049,6 +4356,21 @@ struct NativeCrateExportView: View {
                 .accessibilityIdentifier("native-export-serato").disabled(busy || !preview.manifest.ready)
                 Text("Exports a new Serato .crate with these exact memberships. Audio, cues, tags, existing crates and Serato’s database are unchanged.")
                     .font(.caption).foregroundStyle(.secondary)
+                ForEach(NativeDJXMLTarget.allCases, id: \.self) { target in
+                    Button(target.buttonTitle) {
+                        busy = true; message = ""; errorMessage = ""
+                        Task {
+                            defer { busy = false }
+                            do {
+                                if let destination = try await controller.saveNativeDJXML(preview, target: target) {
+                                    message = "Saved \(destination.lastPathComponent). \(target.instructions)\nSaved to: \(destination.path)"
+                                } else { message = "XML export canceled." }
+                            } catch { errorMessage = error.localizedDescription }
+                        }
+                    }.accessibilityIdentifier("native-export-\(target.rawValue)").disabled(busy || !preview.manifest.ready)
+                }
+                Text("rekordbox and djay exports use a new XML playlist with exact ordered memberships and filename labels. No audio, cues or beatgrids are included. Import and playback in those apps still need validation on your installed versions.")
+                    .font(.caption).foregroundStyle(.secondary)
 
             }
 
@@ -4107,7 +4429,7 @@ struct NativeExportHistoryView: View {
 }
 
 extension BackendController {
-    var hasPendingNativeOperation: Bool { workflowJournal?.pending != nil || workflowJournal?.pendingEdit != nil || workflowJournal?.pendingInboxReview != nil || workflowJournal?.pendingMonitor != nil }
+    var hasPendingNativeOperation: Bool { workflowJournal?.pending != nil || workflowJournal?.pendingEdit != nil || workflowJournal?.pendingInboxReview != nil || workflowJournal?.pendingMonitor != nil || workflowJournal?.pendingReassociation != nil }
 
     func nativeCrates() async throws -> [CrateSummary] {
         let state = try await nativeRequest("api/studio/state")

@@ -705,6 +705,70 @@ final class AutoCueStudioUITests: XCTestCase {
     }
 
     @MainActor
+    private func assertNativeDJXMLExport(target: String) throws {
+        let (fixture, original) = try generatedFixture(title: "Café & XML 🎧")
+        let app = launchApp()
+        try scanAndGenerate(app, fixture: fixture); try approveFirstAlternative(app)
+        XCTAssertTrue(app.staticTexts["native-saved-crate-name"].waitForExistence(timeout: 15))
+        openCrateManager(app)
+        let preview = app.buttons["native-export-preview"].firstMatch; reveal(preview, in: app); preview.click()
+        let export = app.buttons["native-export-\(target)"].firstMatch; reveal(export, in: app); export.click()
+        let confirm = app.sheets.buttons["Export"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
+        let destination = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("New planned set.xml")
+        let saved = NSPredicate { _, _ in FileManager.default.fileExists(atPath: destination.path) }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: nil)], timeout: 20), .completed)
+        let bytes = try Data(contentsOf: destination)
+        let xml = try XMLDocument(data: bytes, options: [])
+        XCTAssertEqual(xml.rootElement()?.name, "DJ_PLAYLISTS")
+        let tracks = try xml.nodes(forXPath: "/DJ_PLAYLISTS/COLLECTION/TRACK")
+        XCTAssertEqual(tracks.count, 1)
+        let location = try XCTUnwrap((tracks.first as? XMLElement)?.attribute(forName: "Location")?.stringValue)
+        XCTAssertEqual(URL(string: location)?.path, fixture.path)
+        XCTAssertEqual(try xml.nodes(forXPath: "//TEMPO | //POSITION_MARK").count, 0)
+        let entries = try xml.nodes(forXPath: "/DJ_PLAYLISTS/PLAYLISTS/NODE/NODE/TRACK")
+        XCTAssertEqual(entries.count, 1)
+        let attributes = try FileManager.default.attributesOfItem(atPath: destination.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        let message = app.staticTexts["native-export-message"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        XCTAssertTrue((message.value as? String ?? message.label).contains(target == "djay" ? "External Apps" : "rekordbox"))
+        reveal(export, in: app); export.click()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
+        let replace = app.buttons["Replace"]
+        if replace.waitForExistence(timeout: 3) { replace.click() }
+        XCTAssertTrue(app.staticTexts["native-export-error"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(try Data(contentsOf: destination), bytes)
+        XCTAssertEqual(try Data(contentsOf: fixture), original)
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = "native-\(target)-xml-export"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    @MainActor
+    func testNativeRekordboxXMLExportPreservesExistingFiles() throws { try assertNativeDJXMLExport(target: "rekordbox") }
+
+    @MainActor
+    func testNativeDjayXMLExportPreservesExistingFiles() throws { try assertNativeDJXMLExport(target: "djay") }
+
+    @MainActor
+    func testNativeDJXMLExportRefusesChangedSource() throws {
+        let (fixture, _) = try generatedFixture()
+        let app = launchApp()
+        try scanAndGenerate(app, fixture: fixture); try approveFirstAlternative(app)
+        XCTAssertTrue(app.staticTexts["native-saved-crate-name"].waitForExistence(timeout: 15))
+        openCrateManager(app)
+        let preview = app.buttons["native-export-preview"].firstMatch; reveal(preview, in: app); preview.click()
+        let export = app.buttons["native-export-djay"].firstMatch; reveal(export, in: app)
+        let handle = try FileHandle(forWritingTo: fixture)
+        try handle.seekToEnd(); try handle.write(contentsOf: Data([1])); try handle.close()
+        export.click()
+        let confirm = app.sheets.buttons["Export"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
+        XCTAssertTrue(app.staticTexts["native-export-error"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("New planned set.xml").path))
+    }
+
+    @MainActor
     func testNativeSeratoCrateExportPreservesExistingFiles() throws {
         let (fixture, original) = try generatedFixture()
         let app = launchApp()
@@ -771,6 +835,135 @@ final class AutoCueStudioUITests: XCTestCase {
     private func inboxSQL(_ statement: String) throws -> String {
         let data = try outputOf("/usr/bin/sqlite3", [URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("library.sqlite3").path, statement])
         return String(data: data, encoding: .utf8)!.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @MainActor
+    private func waitIndexedRootState(_ app: XCUIApplication, _ text: String) {
+        let state = app.staticTexts["index-root-state"].firstMatch
+        let ready = NSPredicate(format: "value == %@ OR label == %@", text, text)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: state)], timeout: 15), .completed)
+    }
+
+    @MainActor
+    private func moveTemporaryIndexedFolder(_ app: XCUIApplication, fixture: URL) throws -> URL {
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reconnect-review-")).count, 0)
+        let moved = fixture.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("replacement-music", isDirectory: true)
+        try FileManager.default.moveItem(at: fixture.deletingLastPathComponent(), to: moved)
+        let refresh = app.buttons["index-refresh"]; reveal(refresh, in: app); refresh.click()
+        waitIndexedRootState(app, "Offline")
+        return moved
+    }
+
+    @MainActor
+    private func openFolderReconnection(_ app: XCUIApplication, replacement: URL) {
+        let review = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reconnect-review-")).firstMatch
+        reveal(review, in: app); review.click()
+        let path = app.textFields["reconnect-path"]
+        replaceText(path, with: replacement.path)
+        XCTAssertEqual(path.value as? String, replacement.path)
+        let fullPath = app.staticTexts["reconnect-full-path"]
+        XCTAssertTrue(fullPath.waitForExistence(timeout: 5))
+        XCTAssertEqual(fullPath.value as? String ?? fullPath.label, replacement.path)
+    }
+
+    @MainActor
+    func testNativeFolderReconnectionVerifiesBytesAndPreservesIndexedIdentities() throws {
+        let (fixture, original) = try generatedFixture()
+        let app = launchApp(); openSyntheticInbox(app, fixture: fixture)
+        let identity = try inboxSQL("SELECT id || ':' || root_id || ':' || content_hash FROM library_files ORDER BY id;")
+        let rootID = try inboxSQL("SELECT id FROM library_roots;")
+        let moved = try moveTemporaryIndexedFolder(app, fixture: fixture)
+        openFolderReconnection(app, replacement: moved)
+        app.buttons["Close"].click()
+        XCTAssertEqual(try inboxSQL("SELECT COUNT(*) FROM catalog_root_reassociations;"), "0")
+        XCTAssertEqual(try inboxSQL("SELECT path FROM library_roots;"), fixture.deletingLastPathComponent().path)
+        openFolderReconnection(app, replacement: moved)
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = "native-folder-reconnection-review"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["reconnect-save"].click()
+        XCTAssertTrue(app.staticTexts["reconnect-admitted"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.textFields["reconnect-path"].isEnabled)
+        XCTAssertFalse(app.buttons["reconnect-choose"].isEnabled)
+        app.buttons["Close"].click()
+        let verified = app.staticTexts["reconnect-job-verified"].firstMatch
+        XCTAssertTrue(verified.waitForExistence(timeout: 30)); reveal(verified, in: app)
+        let refresh = app.buttons["index-refresh"]; reveal(refresh, in: app); refresh.click()
+        waitIndexedRootState(app, "Online")
+        XCTAssertEqual(try inboxSQL("SELECT id FROM library_roots;"), rootID)
+        XCTAssertEqual(try inboxSQL("SELECT path FROM library_roots;"), moved.path)
+        XCTAssertEqual(try inboxSQL("SELECT scan_revision FROM library_roots;"), "2")
+        XCTAssertEqual(try inboxSQL("SELECT id || ':' || root_id || ':' || content_hash FROM library_files ORDER BY id;"), identity)
+        XCTAssertEqual(try inboxSQL("SELECT COUNT(*) FROM catalog_root_reassociations;"), "1")
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(fixture.lastPathComponent)), original)
+    }
+
+    @MainActor
+    func testNativeFolderReconnectionRejectsChangedReplacementBytes() throws {
+        let (fixture, original) = try generatedFixture()
+        let app = launchApp(); openSyntheticInbox(app, fixture: fixture)
+        let identity = try inboxSQL("SELECT id || ':' || root_id || ':' || content_hash FROM library_files ORDER BY id;")
+        let moved = try moveTemporaryIndexedFolder(app, fixture: fixture)
+        let replacementFile = moved.appendingPathComponent(fixture.lastPathComponent)
+        var changed = original; changed.append(1); try changed.write(to: replacementFile)
+        openFolderReconnection(app, replacement: moved)
+        app.buttons["reconnect-save"].click()
+        XCTAssertTrue(app.staticTexts["reconnect-admitted"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.textFields["reconnect-path"].isEnabled)
+        XCTAssertFalse(app.buttons["reconnect-choose"].isEnabled)
+        app.buttons["Close"].click()
+        XCTAssertTrue(app.staticTexts["scan-status-failed"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.staticTexts["reconnect-job-verified"].exists)
+        let refresh = app.buttons["index-refresh"]; reveal(refresh, in: app); refresh.click()
+        waitIndexedRootState(app, "Offline")
+        XCTAssertEqual(try inboxSQL("SELECT path FROM library_roots;"), fixture.deletingLastPathComponent().path)
+        XCTAssertEqual(try inboxSQL("SELECT scan_revision FROM library_roots;"), "1")
+        XCTAssertEqual(try inboxSQL("SELECT id || ':' || root_id || ':' || content_hash FROM library_files ORDER BY id;"), identity)
+        XCTAssertEqual(try inboxSQL("SELECT COUNT(*) FROM catalog_root_reassociations;"), "0")
+        XCTAssertEqual(try Data(contentsOf: replacementFile), changed)
+    }
+
+    @MainActor
+    func testNativeFolderReconnectionLostAdmissionRecoversWithoutDuplicateJob() throws {
+        let (fixture, original) = try generatedFixture()
+        let app = launchApp(additionalArguments: ["--test-drop-reconnect-ack"])
+        openSyntheticInbox(app, fixture: fixture)
+        let identity = try inboxSQL("SELECT id || ':' || root_id || ':' || content_hash FROM library_files ORDER BY id;")
+        let moved = try moveTemporaryIndexedFolder(app, fixture: fixture)
+        openFolderReconnection(app, replacement: moved)
+        app.buttons["reconnect-save"].click()
+        XCTAssertTrue(app.staticTexts["reconnect-error"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.textFields["reconnect-path"].isEnabled)
+        XCTAssertFalse(app.buttons["reconnect-choose"].isEnabled)
+        let journalURL = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("native-workflow-v1.json")
+        let before = try JSONSerialization.jsonObject(with: Data(contentsOf: journalURL)) as! [String: Any]
+        let pending = before["pendingReassociation"] as! [String: Any]
+        let request = pending["request"] as! [String: Any]
+        let requestID = request["requestId"] as! String
+        let jobID = try inboxSQL("SELECT id FROM catalog_scan_jobs WHERE request_id='\(requestID)';")
+        XCTAssertFalse(jobID.isEmpty)
+        let completed = NSPredicate { _, _ in
+            (try? self.inboxSQL("SELECT status FROM catalog_scan_jobs WHERE request_id='\(requestID)';")) == "completed"
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: completed, object: nil)], timeout: 30), .completed)
+        app.buttons["Close"].click()
+        app.typeKey("q", modifierFlags: .command); XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+        let reopened = launchApp(); showLibraryDetail(reopened)
+        let retry = reopened.buttons["reconnect-retry"]; reveal(retry, in: reopened)
+        XCTAssertTrue(reopened.staticTexts["reconnect-pending"].exists)
+        retry.click()
+        XCTAssertTrue(reopened.staticTexts["reconnect-pending"].waitForNonExistence(timeout: 15))
+        let verified = reopened.staticTexts["reconnect-job-verified"].firstMatch
+        XCTAssertTrue(verified.waitForExistence(timeout: 30))
+        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: journalURL)) as! [String: Any]
+        XCTAssertNil(after["pendingReassociation"])
+        let admitted = after["lastReassociation"] as! [String: Any]
+        XCTAssertEqual(admitted["jobId"] as? String, jobID)
+        XCTAssertEqual(try inboxSQL("SELECT COUNT(*) FROM catalog_scan_jobs WHERE request_id='\(requestID)';"), "1")
+        XCTAssertEqual(try inboxSQL("SELECT COUNT(*) FROM catalog_root_reassociations;"), "1")
+        XCTAssertEqual(try inboxSQL("SELECT id || ':' || root_id || ':' || content_hash FROM library_files ORDER BY id;"), identity)
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(fixture.lastPathComponent)), original)
+        let shot = XCTAttachment(screenshot: reopened.windows.firstMatch.screenshot())
+        shot.name = "native-folder-reconnection-recovered"; shot.lifetime = .keepAlways; add(shot)
     }
 
     @MainActor

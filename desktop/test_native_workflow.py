@@ -9,6 +9,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,6 +17,8 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import xml.etree.ElementTree as ET
+from urllib.parse import unquote, urlsplit
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "Requires macOS Swift")
@@ -30,6 +33,34 @@ class NativePlaylistVerificationTests(unittest.TestCase):
         verifier = source[source.index("enum NativePlaylistZIP {"):source.index("struct NativePlanApprovalView:")]
         harness = '''
 let arguments = CommandLine.arguments
+if arguments.count > 2 && arguments[1] == "--xml-manifest" {
+    do {
+        let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let manifest = try decoder.decode(NativeExportManifest.self, from: Data(arguments[2].utf8))
+        FileHandle.standardOutput.write(try NativeRekordboxXML.data(manifest)); exit(0)
+    } catch { print(error.localizedDescription); exit(1) }
+}
+if arguments.count > 2 && arguments[1] == "--xml-filename" {
+    print(NativeRekordboxXML.filename(for: arguments[2])); exit(0)
+}
+if arguments.count > 3 && arguments[1] == "--reconnect-request" {
+    do {
+        let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let request = try decoder.decode(NativeReassociationRequest.self, from: Data(arguments[2].utf8))
+        if arguments.count > 4 {
+            let receipt = try decoder.decode(NativeReassociationReceipt.self, from: Data(arguments[4].utf8))
+            try receipt.validate(request, dataset: arguments[3])
+        }
+        FileHandle.standardOutput.write(try request.data(dataset: arguments[3])); exit(0)
+    } catch { print(error.localizedDescription); exit(1) }
+}
+if arguments.count > 2 && arguments[1] == "--reconnect-result" {
+    do {
+        let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let job = try decoder.decode(ScanJob.self, from: Data(arguments[2].utf8))
+        print(job.verifiedReassociation ? "verified publication" : "not verified"); exit(0)
+    } catch { print(error.localizedDescription); exit(1) }
+}
 if arguments.count > 3 && arguments[1] == "--monitor-request" {
     do {
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -67,6 +98,7 @@ if arguments.count > 3 && arguments[1] == "--inbox-journal" {
         try restored.validatePendingOperations(dataset: arguments[3])
         if let pending = restored.pendingInboxReview { FileHandle.standardOutput.write(try pending.request.data(dataset: arguments[3])) }
         else if let pending = restored.pendingMonitor { FileHandle.standardOutput.write(try pending.request.data(dataset: arguments[3])) }
+        else if let pending = restored.pendingReassociation { FileHandle.standardOutput.write(try pending.request.data(dataset: arguments[3])) }
         else { print("no pending inbox status") }; exit(0)
     } catch { print(error.localizedDescription); exit(1) }
 }
@@ -129,7 +161,9 @@ let bundle = try Data(contentsOf: URL(fileURLWithPath: arguments[1]))
 do {
     let expected = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: arguments[3]))) as? [String: Any]
     let checked = try NativePlaylistZIP.verify(bundle, expectedManifest: expected, datasetId: arguments[2])
-    if arguments.count > 4 && arguments[4] == "--serato-crate" {
+    if arguments.count > 4 && arguments[4] == "--rekordbox-xml" {
+        FileHandle.standardOutput.write(try NativeRekordboxXML.data(checked))
+    } else if arguments.count > 4 && arguments[4] == "--serato-crate" {
         FileHandle.standardOutput.write(try NativeSeratoCrate.data(checked))
     } else if arguments.count > 4 && arguments[4] == "--serato" {
         let playlist = try NativeSeratoPlaylist.data(checked)
@@ -184,6 +218,147 @@ do {
             if accepted and serato:
                 self.assertEqual(result.stdout, "#EXTM3U\n" + "".join(entry["path"] + "\n" for entry in manifest["entries"]))
             self.assertEqual({path.name for path in root.iterdir()}, {"input.zip", "expected.json"})
+
+    def xml_export(self, manifest, accepted=True):
+        result = subprocess.run([str(self.binary), "--xml-manifest", json.dumps(manifest, ensure_ascii=False)], capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+        return ET.fromstring(result.stdout) if accepted else result.stdout
+
+    def test_rekordbox_xml_has_exact_unicode_escaped_names_and_file_uris(self):
+        paths = ['/Invented/100% # ? & < > " \' café 🎧.wav', '/Volumes/Test Audio/ユニコード.wav']
+        manifest = self.manifest(paths)
+        manifest["crate"]["name"] = 'Exact & <mix> "quoted" \' 🎧\tTab\nLine'
+        root = self.xml_export(manifest)
+        self.assertEqual(root.tag, "DJ_PLAYLISTS")
+        self.assertEqual(root.attrib["Version"], "1.0.0")
+        tracks = root.findall("COLLECTION/TRACK")
+        self.assertEqual(root.find("COLLECTION").attrib["Entries"], "2")
+        self.assertEqual([unquote(urlsplit(t.attrib["Location"]).path) for t in tracks], paths)
+        self.assertTrue(all(urlsplit(t.attrib["Location"]).scheme == "file" and urlsplit(t.attrib["Location"]).netloc == "localhost" for t in tracks))
+        playlist = root.find("PLAYLISTS/NODE/NODE")
+        self.assertEqual(playlist.attrib["Name"], manifest["crate"]["name"])
+        self.assertEqual([t.attrib["Key"] for t in playlist], ["1", "2"])
+        self.assertEqual(tracks[0].attrib["Name"], Path(paths[0]).stem)
+
+    def test_rekordbox_xml_keeps_repeated_memberships_without_duplicate_collection_records(self):
+        paths = ["/Invented/a.wav", "/Invented/b.wav", "/Invented/a.wav"]
+        root = self.xml_export(self.manifest(paths))
+        self.assertEqual(root.find("COLLECTION").attrib["Entries"], "2")
+        playlist = root.find("PLAYLISTS/NODE/NODE")
+        self.assertEqual(playlist.attrib["Entries"], "3")
+        by_id = {t.attrib["TrackID"]: unquote(urlsplit(t.attrib["Location"]).path) for t in root.findall("COLLECTION/TRACK")}
+        self.assertEqual([by_id[t.attrib["Key"]] for t in playlist], paths)
+
+    def test_rekordbox_xml_preserves_distinct_utf8_path_spellings(self):
+        paths = ["/Invented/café.wav", "/Invented/cafe\u0301.wav"]
+        root = self.xml_export(self.manifest(paths))
+        tracks = root.findall("COLLECTION/TRACK")
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual([unquote(urlsplit(t.attrib["Location"]).path) for t in tracks], paths)
+        self.assertEqual([t.attrib["Name"] for t in tracks], [Path(p).stem for p in paths])
+
+    def test_rekordbox_xml_does_not_invent_cues_tempo_or_audio_metadata(self):
+        root = self.xml_export(self.manifest())
+        self.assertIsNone(root.find(".//TEMPO"))
+        self.assertIsNone(root.find(".//POSITION_MARK"))
+        self.assertEqual(root.find("PRODUCT").attrib["Name"], "BOOTH BUDDY")
+        for track in root.findall("COLLECTION/TRACK"):
+            self.assertEqual(set(track.attrib), {"TrackID", "Name", "Location"})
+
+    def test_rekordbox_xml_refuses_partial_relative_misordered_or_unsupported_manifest(self):
+        manifest = self.manifest()
+        for field, wrong in [("ready", False), ("blocked", 1), ("included", 1), ("eligible", 1), ("schema_version", 2), ("dataset_id", "")]:
+            self.xml_export({**manifest, field: wrong}, accepted=False)
+        for field, wrong in [("id", ""), ("name", " "), ("revision", 0)]:
+            self.xml_export({**manifest, "crate": {**manifest["crate"], field: wrong}}, accepted=False)
+        for field, wrong in [("position", 2), ("path", "relative.wav"), ("path", "/bad\npath.wav"), ("path", None), ("eligible", False), ("reason", "blocked")]:
+            bad = {**manifest, "entries": [{**manifest["entries"][0], field: wrong}, manifest["entries"][1]]}
+            self.xml_export(bad, accepted=False)
+
+    def test_rekordbox_xml_rejects_invalid_xml_characters_instead_of_dropping_them(self):
+        for bad in ["Bad\x00Name", "Bad\x08Name", "Bad\ufffeName", "Bad\uffffName"]:
+            manifest = self.manifest(); manifest["crate"]["name"] = bad
+            self.xml_export(manifest, accepted=False)
+
+    def test_rekordbox_xml_respects_existing_thousand_entry_boundary(self):
+        self.xml_export(self.manifest(["/Invented/a.wav"] * 1000))
+        self.xml_export(self.manifest(["/Invented/a.wav"] * 1001), accepted=False)
+
+    def test_rekordbox_xml_filename_is_bounded_unicode_and_single_component(self):
+        for name in ["../unsafe/:name", "🎧" * 200, "", "....", "Café & Mix"]:
+            result = subprocess.run([str(self.binary), "--xml-filename", name], capture_output=True, text=True, check=True)
+            filename = result.stdout.strip()
+            self.assertTrue(filename.endswith(".xml"))
+            self.assertEqual(Path(filename).name, filename)
+            self.assertNotIn(":", filename)
+            self.assertLessEqual(len(filename.encode()), 255)
+
+    def test_xml_handoff_uses_real_backend_source_proof_and_refuses_changed_audio(self):
+        backend_python = Path(os.environ.get("AUTOCUE_BUILD_PYTHON", str(Path.home() / "autocue-mac-build/build-env/bin/python")))
+        if not backend_python.is_file():
+            self.skipTest("Requires the prepared backend Python environment")
+        script = r"""
+import base64, hashlib, json, sqlite3, subprocess, sys, xml.etree.ElementTree as ET
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+repo, binary = Path(sys.argv[1]), sys.argv[2]
+sys.path[:0] = [str(repo), str(repo / "engine")]
+from web.test_studio import StudioTests
+from web import catalog, playlist_export
+fixture = StudioTests()
+fixture.setUp()
+try:
+    with fixture.db:
+        fixture.db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT)")
+        fixture.db.execute("INSERT OR REPLACE INTO settings VALUES('dataset_id',?)", (fixture.dataset,))
+    proposal = fixture.preview(file_ids=[fixture.ids["Two"], fixture.ids["One"]])
+    receipt = fixture.approve(proposal)
+    @contextmanager
+    def connect():
+        db = sqlite3.connect(fixture.root / "catalog.sqlite3"); db.row_factory = sqlite3.Row
+        try:
+            with db: yield db
+        finally: db.close()
+    body = {"dataset_id": fixture.dataset, "crate_id": receipt["crate_id"], "base_revision": 1}
+    original = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in fixture.music.iterdir()}
+    preview = playlist_export.prepare(connect, fixture.root / "exports", body)
+    assert preview["manifest"]["ready"]
+    downloaded = playlist_export.prepare(connect, fixture.root / "exports", {**body, "preview_id": preview["preview_id"]}, download=True)
+    archive = fixture.root / "proof.zip"; archive.write_bytes(base64.b64decode(downloaded["bundle_base64"]))
+    expected = fixture.root / "expected.json"; expected.write_text(json.dumps(preview["manifest"]))
+    result = subprocess.run([binary, str(archive), fixture.dataset, str(expected), "--rekordbox-xml"], capture_output=True, check=True)
+    root = ET.fromstring(result.stdout)
+    tracks = {t.attrib["TrackID"]: unquote(urlsplit(t.attrib["Location"]).path) for t in root.findall("COLLECTION/TRACK")}
+    paths = [tracks[t.attrib["Key"]] for t in root.findall("PLAYLISTS/NODE/NODE/TRACK")]
+    assert paths == [entry["path"] for entry in preview["manifest"]["entries"]]
+    assert paths == [str((fixture.music / "Two.wav").resolve()), str((fixture.music / "One.wav").resolve())]
+    assert original == {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in fixture.music.iterdir()}
+    with (fixture.music / "Two.wav").open("ab") as stream: stream.write(b"changed temporary fixture")
+    try:
+        playlist_export.prepare(connect, fixture.root / "exports", {**body, "preview_id": preview["preview_id"]}, download=True)
+    except catalog.Conflict:
+        print(json.dumps({"included": len(paths), "source_bytes_preserved": True, "changed_source_blocked": True}))
+    else: raise AssertionError("Changed audio must block a new source-verified export")
+finally:
+    fixture.tearDown()
+"""
+        result = subprocess.run([str(backend_python), "-c", script, str(Path(__file__).resolve().parents[1]), str(self.binary)], capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"included": 2, "source_bytes_preserved": True, "changed_source_blocked": True})
+
+    def test_rekordbox_xml_conversion_requires_the_same_zip_manifest_proof(self):
+        manifest = self.manifest()
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            root = Path(directory)
+            archive = root / "input.zip"; expected = root / "expected.json"
+            archive.write_bytes(self.bundle(manifest)); expected.write_text(json.dumps(manifest))
+            result = subprocess.run([str(self.binary), str(archive), "synthetic-dataset", str(expected), "--rekordbox-xml"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(ET.fromstring(result.stdout).tag, "DJ_PLAYLISTS")
+            archive.write_bytes(self.bundle(manifest, playlist="#EXTM3U\n/Invented/different.wav\n"))
+            bad = subprocess.run([str(self.binary), str(archive), "synthetic-dataset", str(expected), "--rekordbox-xml"], capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
 
     def test_valid_unicode_quotes_and_multiline_csv(self):
         manifest = self.manifest()
@@ -457,6 +632,59 @@ do {
         for view in ["unavailable", "duplicates", "errors"]:
             self.assertEqual(self.index_view(fixture, view), [{"id": "other", "title": "Other"}])
         self.assertEqual(self.index_view(fixture, query="untagged.wav"), [{"id": "untagged", "title": "untagged.wav"}])
+
+    def reconnect_request(self):
+        return {"request_id": "retained-reconnect", "dataset_id": "dataset", "root_id": "exact-root", "base_revision": 1, "path": "/temporary/new-music"}
+
+    def run_reconnect_request(self, request, receipt=None):
+        args = [str(self.binary), "--reconnect-request", json.dumps(request), "dataset"]
+        if receipt is not None:
+            args.append(json.dumps(receipt))
+        return subprocess.run(args, capture_output=True, text=True)
+
+    def test_reconnection_admission_matches_exact_request_and_job_identity(self):
+        request = self.reconnect_request()
+        receipt = {**request, "ok": True, "job_id": "admitted-job"}
+        result = self.run_reconnect_request(request, receipt)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout), request)
+        for field, wrong in [("ok", False), ("request_id", "other"), ("dataset_id", "other"), ("root_id", "other"), ("base_revision", 2), ("path", "/temporary/different"), ("job_id", "")]:
+            self.assertNotEqual(self.run_reconnect_request(request, {**receipt, field: wrong}).returncode, 0)
+
+    def test_reconnection_requires_absolute_path_and_valid_revision_identity(self):
+        request = self.reconnect_request()
+        for field, wrong in [("request_id", ""), ("dataset_id", "other"), ("root_id", ""), ("base_revision", -1), ("base_revision", True), ("base_revision", 9223372036854775807), ("path", "relative/music"), ("path", "~/Music"), ("path", "/temporary/a\0b")]:
+            self.assertNotEqual(self.run_reconnect_request({**request, field: wrong}).returncode, 0)
+        self.assertEqual(self.run_reconnect_request({**request, "path": "/temporary/ユニコード music", "base_revision": 0}).returncode, 0)
+
+    def test_reconnection_journal_preserves_exact_pending_admission_on_restart(self):
+        request = {"requestId": "retained-reconnect", "datasetId": "dataset", "rootId": "exact-root", "baseRevision": 1, "path": "/temporary/new-music"}
+        journal = {"schemaVersion": 1, "datasetId": "dataset", "saved": [], "pendingReassociation": {"request": request, "originalPath": "/temporary/old-music", "rejected": False}}
+        result = subprocess.run([str(self.binary), "--inbox-journal", json.dumps(journal), "dataset"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout), self.reconnect_request())
+        monitor = {"request": {"requestId": "monitor", "datasetId": "dataset", "rootId": "exact-root", "baseRevision": 0, "enabled": False, "intervalS": 300}, "path": "/temporary/old-music", "rejected": False}
+        bad = subprocess.run([str(self.binary), "--inbox-journal", json.dumps({**journal, "pendingMonitor": monitor}), "dataset"], capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("overlapping", bad.stdout)
+
+    def test_reconnection_retained_admission_requires_job_identity(self):
+        request = {"requestId": "retained-reconnect", "datasetId": "dataset", "rootId": "exact-root", "baseRevision": 1, "path": "/temporary/new-music"}
+        for job, success in [("job", True), ("", False)]:
+            journal = {"schemaVersion": 1, "datasetId": "dataset", "saved": [], "lastReassociation": {"request": request, "jobId": job}}
+            result = subprocess.run([str(self.binary), "--inbox-journal", json.dumps(journal), "dataset"], capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, success, result.stdout)
+
+    def test_reconnection_completed_job_requires_matching_published_proof(self):
+        job = {"id": "job", "path": "/temporary/new-music", "status": "completed", "scanned": 1, "errors": 0, "operation": "reassociate", "root_id": "root", "result": {"root_id": "root", "reassociated": True, "verified_files": 1}}
+        def verified(value):
+            result = subprocess.run([str(self.binary), "--reconnect-result", json.dumps(value)], capture_output=True, text=True, check=True)
+            return result.stdout.strip() == "verified publication"
+        self.assertTrue(verified(job))
+        for field, wrong in [("status", "queued"), ("status", "running"), ("status", "failed"), ("status", "cancelled"), ("operation", "scan"), ("root_id", "other"), ("root_id", ""), ("result", None)]:
+            self.assertFalse(verified({**job, field: wrong}))
+        for field, wrong in [("root_id", "other"), ("reassociated", False), ("verified_files", 0), ("verified_files", -1), ("verified_files", None)]:
+            self.assertFalse(verified({**job, "result": {**job["result"], field: wrong}}))
 
     def monitor_request(self):
         return {"request_id": "retained-monitor", "dataset_id": "dataset", "root_id": "exact-root", "base_revision": 0, "enabled": True, "interval_s": 60}
