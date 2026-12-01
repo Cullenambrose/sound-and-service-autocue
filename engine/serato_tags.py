@@ -11,7 +11,9 @@ so this module will not encode a partial legacy tag that would hide later hot cu
 """
 import base64
 import os
+import shutil
 import struct
+import time
 from pathlib import Path
 
 MARKERS2_MIN_BYTES = 470
@@ -306,9 +308,23 @@ def parse_markers_(data):
     return {"cues": cues, "loops": loops, "color": decode_serato32(data[off:off + 4])}
 
 
-def has_user_markers2(data):
+def has_user_cues_markers2(data):
     parsed = parse_markers2(data)
     return bool(parsed["cues"] or parsed["loops"] or any(x["type"] == "FLIP" for x in parsed["other"]))
+
+
+def has_user_markers2(data):
+    """True for cues, loops, flips, a non-default track colour, or a set BPMLOCK."""
+    parsed = parse_markers2(data)
+    if parsed["color"] not in (None, (255, 255, 255)) or parsed["beatgrid_locked"]:
+        return True
+    return has_user_cues_markers2(data)
+
+
+def preserved_markers2_state(data):
+    """Track colour and BPMLOCK from an existing Markers2 tag, for a rewrite to carry over."""
+    parsed = parse_markers2(data)
+    return parsed["color"], parsed["beatgrid_locked"]
 
 
 def has_user_markers_(data):
@@ -326,7 +342,7 @@ def check_existing_tags(frames, also_markers_=False):
         found[desc] = blob
     m2 = found.get("Serato Markers2")
     m1 = found.get("Serato Markers_")
-    if m2 is not None and has_user_markers2(m2):
+    if m2 is not None and has_user_cues_markers2(m2):
         raise SeratoWriteRefused("Serato Markers2 already has cue, loop, or flip entries")
     if m1 is not None and has_user_markers_(m1):
         raise SeratoWriteRefused("Serato Markers_ already has cue or loop entries")
@@ -335,11 +351,32 @@ def check_existing_tags(frames, also_markers_=False):
 
 
 def assert_write_allowed(path, allow_file_write):
-    """Reject library paths, then reject any file write that was not explicitly opted into."""
+    """Reject library paths (symlinks resolved), then any write that was not opted into."""
     path = os.fspath(path)
-    name = os.path.basename(path).lower()
-    parts = {p.lower() for p in Path(path).parts}
-    if name.endswith(".crate") or name in _LIBRARY_NAMES or "_serato_" in parts:
-        raise SeratoWriteRefused(f"refusing to touch a Serato library path: {path}")
+    for candidate in (path, os.path.realpath(path)):
+        name = os.path.basename(candidate).lower()
+        parts = {p.lower() for p in Path(candidate).parts}
+        if name.endswith(".crate") or name in _LIBRARY_NAMES or "_serato_" in parts:
+            raise SeratoWriteRefused(f"refusing to touch a Serato library path: {path}")
     if not allow_file_write:
         raise SeratoWriteRefused("refusing to write Serato tags into an audio file")
+
+
+def make_verified_backup(path):
+    """Copy `path` beside itself and confirm the copy is byte-identical and readable."""
+    real = os.path.realpath(os.fspath(path))
+    backup = f"{real}.autocue-backup-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    if os.path.exists(backup):
+        raise SeratoWriteRefused(f"backup already exists: {backup}")
+    shutil.copy2(real, backup)
+    try:
+        with open(real, "rb") as a, open(backup, "rb") as b:
+            while True:
+                ca, cb = a.read(1 << 20), b.read(1 << 20)
+                if ca != cb:
+                    raise SeratoWriteRefused("backup does not match the original")
+                if not ca:
+                    break
+    except OSError as exc:
+        raise SeratoWriteRefused(f"backup unreadable: {exc}") from exc
+    return backup

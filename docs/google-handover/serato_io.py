@@ -5,6 +5,8 @@ Passing allow_file_write=True still refuses Serato crates, database V2,
 master.sqlite, anything inside a _Serato_ folder, and any file that already
 has cue, loop, or flip entries. Tests use the byte builders and never set the flag.
 """
+import os
+import shutil
 import sys
 from pathlib import Path
 from typing import List
@@ -16,7 +18,8 @@ if str(_ENGINE) not in sys.path:
 from models_and_rules import SeratoCuePoint, SeratoSavedLoop
 from serato_tags import (
     Cue, Loop, assert_write_allowed, build_markers2, build_markers_,
-    check_existing_tags, cue_entry_bytes, loop_entry_bytes,
+    check_existing_tags, cue_entry_bytes, loop_entry_bytes, make_verified_backup,
+    preserved_markers2_state,
 )
 
 class SeratoTagAndCrateManager:
@@ -43,24 +46,46 @@ class SeratoTagAndCrateManager:
             track_color=track_color)
 
     @classmethod
-    def write_markers2_cues_and_loops(cls, audio_path: str, cues: List[SeratoCuePoint], loops: List[SeratoSavedLoop], *, allow_file_write=False, also_markers_=False, track_color=(255, 255, 255)):
+    def write_markers2_cues_and_loops(cls, audio_path: str, cues: List[SeratoCuePoint], loops: List[SeratoSavedLoop], *, allow_file_write=False, also_markers_=False, track_color=None, backup=True):
+        """Rewrite Markers2 on a temp copy after a verified backup, then rename over the real file.
+
+        Symlinks are resolved first. An existing track colour and BPMLOCK are carried over;
+        `track_color` overrides the colour only when given.
+        """
         assert_write_allowed(audio_path, allow_file_write)
+        real = os.path.realpath(audio_path)
+        assert_write_allowed(real, allow_file_write)
         if also_markers_:
-            cls.markers__bytes(cues, loops, track_color)  # reject a partial legacy tag before opening the file
+            cls.markers__bytes(cues, loops, track_color or (255, 255, 255))  # reject a partial legacy tag before opening the file
         import mutagen.id3
         from mutagen.mp3 import MP3
-        audio = MP3(audio_path)
+        audio = MP3(real)
         frames = []
         if audio.tags is not None:
             frames = [(fr.desc, bytes(fr.data)) for fr in audio.tags.getall("GEOB")]
         check_existing_tags(frames, also_markers_=also_markers_)
-        if audio.tags is None:
-            audio.add_tags()
-        m2 = cls.markers2_bytes(cues, loops, track_color)
-        audio.tags.delall("GEOB:Serato Markers2")
-        audio.tags.add(mutagen.id3.GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers2", data=m2))
-        if also_markers_:
-            m1 = cls.markers__bytes(cues, loops, track_color)
-            audio.tags.delall("GEOB:Serato Markers_")
-            audio.tags.add(mutagen.id3.GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers_", data=m1))
-        audio.save()
+        old_color, old_lock = None, None
+        for desc, blob in frames:
+            if desc == "Serato Markers2":
+                old_color, old_lock = preserved_markers2_state(blob)
+        color = track_color or old_color or (255, 255, 255)
+        if backup:
+            make_verified_backup(real)
+        tmp = f"{real}.autocue-tmp-{os.getpid()}"
+        shutil.copy2(real, tmp)
+        try:
+            work = MP3(tmp)
+            if work.tags is None:
+                work.add_tags()
+            m2 = cls.markers2_bytes(cues, loops, color, old_lock)
+            work.tags.delall("GEOB:Serato Markers2")
+            work.tags.add(mutagen.id3.GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers2", data=m2))
+            if also_markers_:
+                m1 = cls.markers__bytes(cues, loops, color)
+                work.tags.delall("GEOB:Serato Markers_")
+                work.tags.add(mutagen.id3.GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers_", data=m1))
+            work.save()
+            os.replace(tmp, real)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
