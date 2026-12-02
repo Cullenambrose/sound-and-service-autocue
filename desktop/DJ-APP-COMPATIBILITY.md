@@ -14,6 +14,8 @@ All three native save paths reverify the existing approved export preview throug
 
 The file save is explicit, private and atomic with no overwrite, even if a save panel offers replacement. Exporting does not edit an external database, existing playlist, audio/tag/cue file or live DJ library. Imports happen deliberately inside each DJ app. Regenerate exports after paths change; a portable XML/crate file does not make referenced audio portable.
 
+The current native macOS UI suite passed all **44 tests, zero failures**, including all three target export paths, no-overwrite protection and changed-source refusal. See `DJ-COMPATIBILITY-VERIFICATION-2026-12-01.md` for exact build/test results and screenshot findings. These app-side checks do not close installed-target acceptance below.
+
 ## Acceptance required for each target
 
 1. Record exact app/macOS versions in an isolated test account; import only generated or explicitly authorized disposable fixture audio.
