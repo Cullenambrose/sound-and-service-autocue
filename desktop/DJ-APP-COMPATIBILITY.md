@@ -14,7 +14,9 @@ All three native save paths reverify the existing approved export preview throug
 
 The file save is explicit, private and atomic with no overwrite, even if a save panel offers replacement. Exporting does not edit an external database, existing playlist, audio/tag/cue file or live DJ library. Imports happen deliberately inside each DJ app. Regenerate exports after paths change; a portable XML/crate file does not make referenced audio portable.
 
-The current native macOS UI suite passed all **44 tests, zero failures**, including all three target export paths, no-overwrite protection and changed-source refusal. See `DJ-COMPATIBILITY-VERIFICATION-2026-12-01.md` for exact build/test results and screenshot findings. These app-side checks do not close installed-target acceptance below.
+The December 1 native macOS UI suite passed all **44 tests, zero failures**, including all three target export paths, no-overwrite protection and changed-source refusal. See `DJ-COMPATIBILITY-VERIFICATION-2026-12-01.md` for exact build/test results and screenshot findings. These app-side checks do not close installed-target acceptance below.
+
+Successful current-crate exports now show a selectable full saved path and explicit **Show in Finder**, with no automatic DJ-app launch or import. A failed/canceled new attempt clears the old success action. The export-location milestone passed seven focused UI scenarios, followed by both XML flows after a teal-color correction; see `NATIVE-EXPORT-HANDOFF-VERIFICATION-2026-12-06.md`. Full-current-source UI coverage remains to rerun before release.
 
 ## Acceptance required for each target
 

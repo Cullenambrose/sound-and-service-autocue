@@ -4286,6 +4286,7 @@ struct NativeCrateExportView: View {
     @State private var preview: NativeExportPreview?
     @State private var busy = false
     @State private var message = ""
+    @State private var savedDestination: URL?
     @State private var errorMessage = ""
     @State private var eventReviewed = false
     @State private var playbackReviewed = false
@@ -4311,7 +4312,7 @@ struct NativeCrateExportView: View {
                 .font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("gig-review-status")
             Button(busy ? "Verifying…" : "Preview verified export") {
                 preview = nil; checkedAt = nil; eventReviewed = false; playbackReviewed = false
-                busy = true; message = ""; errorMessage = ""
+                busy = true; message = ""; errorMessage = ""; savedDestination = nil
                 Task {
                     defer { busy = false }
                     do { preview = try await controller.previewNativeExport(crateId: crateId, revision: revision); checkedAt = Date() }
@@ -4331,11 +4332,12 @@ struct NativeCrateExportView: View {
                 Text("ZIP contains ordered M3U8, CSV and a private verification manifest; no audio. Extract before importing into DJ software. This does not certify playback, cue writes or musical quality.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Save verified ZIP…") {
-                    busy = true; message = ""; errorMessage = ""
+                    busy = true; message = ""; errorMessage = ""; savedDestination = nil
                     Task {
                         defer { busy = false }
                         do {
                             if let url = try await controller.saveNativeExport(preview) {
+                                savedDestination = url
                                 message = "Saved verified ZIP: \(url.path)"
                             } else { message = "Save canceled. No destination file was written." }
                         } catch { self.preview = nil; errorMessage = error.localizedDescription }
@@ -4343,11 +4345,12 @@ struct NativeCrateExportView: View {
                 }
                 .accessibilityIdentifier("native-export-save").disabled(busy || !preview.manifest.ready)
                 Button("Export to Serato…") {
-                    busy = true; message = ""; errorMessage = ""
+                    busy = true; message = ""; errorMessage = ""; savedDestination = nil
                     Task {
                         defer { busy = false }
                         do {
                             if let destination = try await controller.saveNativeSeratoCrate(preview) {
+                                savedDestination = destination
                                 message = NativeSeratoCrate.completionMessage(for: destination)
                             } else { message = "Serato export canceled." }
                         } catch { errorMessage = error.localizedDescription }
@@ -4358,11 +4361,12 @@ struct NativeCrateExportView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(NativeDJXMLTarget.allCases, id: \.self) { target in
                     Button(target.buttonTitle) {
-                        busy = true; message = ""; errorMessage = ""
+                        busy = true; message = ""; errorMessage = ""; savedDestination = nil
                         Task {
                             defer { busy = false }
                             do {
                                 if let destination = try await controller.saveNativeDJXML(preview, target: target) {
+                                    savedDestination = destination
                                     message = "Saved \(destination.lastPathComponent). \(target.instructions)\nSaved to: \(destination.path)"
                                 } else { message = "XML export canceled." }
                             } catch { errorMessage = error.localizedDescription }
@@ -4374,6 +4378,29 @@ struct NativeCrateExportView: View {
 
             }
 
+            if let savedDestination {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Saved export", systemImage: "doc.badge.checkmark").font(.caption.weight(.semibold))
+                    Text(savedDestination.path).font(.caption).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("native-export-saved-path")
+                    Button("Show in Finder") {
+                        var isDirectory: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: savedDestination.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+                            self.savedDestination = nil
+                            errorMessage = "The saved export is no longer at this location. Save a new export to choose another destination."
+                            return
+                        }
+                        NSWorkspace.shared.activateFileViewerSelecting([savedDestination])
+                    }
+                    .accessibilityIdentifier("native-export-reveal").disabled(busy)
+                    Text("Import this file from your DJ app. Audio stays at its original location; check track order and playback there.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(12).background(BoothBrand.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityElement(children: .contain)
+            }
+
             if !message.isEmpty { Text(message).font(.caption).textSelection(.enabled).accessibilityIdentifier("native-export-message") }
             if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("native-export-error") }
         }
@@ -4381,7 +4408,7 @@ struct NativeCrateExportView: View {
         .onChange(of: revision) { _ in resetChecks() }
     }
     private func resetChecks() {
-        preview = nil; checkedAt = nil; eventReviewed = false; playbackReviewed = false; message = ""; errorMessage = ""
+        preview = nil; checkedAt = nil; eventReviewed = false; playbackReviewed = false; message = ""; errorMessage = ""; savedDestination = nil
     }
 }
 

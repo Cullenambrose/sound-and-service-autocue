@@ -733,11 +733,22 @@ final class AutoCueStudioUITests: XCTestCase {
         let message = app.staticTexts["native-export-message"].firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         XCTAssertTrue((message.value as? String ?? message.label).contains(target == "djay" ? "External Apps" : "rekordbox"))
+        let savedPath = app.staticTexts["native-export-saved-path"].firstMatch
+        XCTAssertTrue(savedPath.waitForExistence(timeout: 10))
+        XCTAssertEqual(URL(fileURLWithPath: savedPath.value as? String ?? savedPath.label).resolvingSymlinksInPath().path, destination.resolvingSymlinksInPath().path)
+        let revealExport = app.buttons["native-export-reveal"].firstMatch
+        reveal(revealExport, in: app)
+        XCTAssertTrue(revealExport.isEnabled)
+        let receipt = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        receipt.name = "native-\(target)-saved-export-location"; receipt.lifetime = .keepAlways; add(receipt)
+        // Finder is opened only by this explicit action; restore app focus for the save refusal.
+        revealExport.click(); app.activate()
         reveal(export, in: app); export.click()
         XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
         let replace = app.buttons["Replace"]
         if replace.waitForExistence(timeout: 3) { replace.click() }
         XCTAssertTrue(app.staticTexts["native-export-error"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["native-export-reveal"].firstMatch.exists, "Failed save must not retain a success action")
         XCTAssertEqual(try Data(contentsOf: destination), bytes)
         XCTAssertEqual(try Data(contentsOf: fixture), original)
         let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
@@ -766,6 +777,7 @@ final class AutoCueStudioUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
         XCTAssertTrue(app.staticTexts["native-export-error"].firstMatch.waitForExistence(timeout: 15))
         XCTAssertFalse(FileManager.default.fileExists(atPath: URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("New planned set.xml").path))
+        XCTAssertFalse(app.buttons["native-export-reveal"].firstMatch.exists)
     }
 
     @MainActor
