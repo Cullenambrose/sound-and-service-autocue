@@ -4388,6 +4388,7 @@ struct NativeCrateExportView: View {
                         var isDirectory: ObjCBool = false
                         guard FileManager.default.fileExists(atPath: savedDestination.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
                             self.savedDestination = nil
+                            message = ""
                             errorMessage = "The saved export is no longer at this location. Save a new export to choose another destination."
                             return
                         }

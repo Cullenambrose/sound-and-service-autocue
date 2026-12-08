@@ -762,6 +762,58 @@ final class AutoCueStudioUITests: XCTestCase {
     func testNativeDjayXMLExportPreservesExistingFiles() throws { try assertNativeDJXMLExport(target: "djay") }
 
     @MainActor
+    func testNativeExportLocationLightAppearanceCancellationAndMissingFileRecovery() throws {
+        let (fixture, original) = try generatedFixture(title: "Export recovery 🎧")
+        let app = launchApp(additionalArguments: ["--test-light-appearance"])
+        try scanAndGenerate(app, fixture: fixture); try approveFirstAlternative(app)
+        XCTAssertTrue(app.staticTexts["native-saved-crate-name"].waitForExistence(timeout: 15))
+        openCrateManager(app)
+        let preview = app.buttons["native-export-preview"].firstMatch
+        reveal(preview, in: app); preview.click()
+        let export = app.buttons["native-export-djay"].firstMatch
+        reveal(export, in: app); export.click()
+        let cancel = app.sheets.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10)); cancel.click()
+        let message = app.staticTexts["native-export-message"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        XCTAssertTrue((message.value as? String ?? message.label).contains("canceled"))
+        XCTAssertFalse(app.buttons["native-export-reveal"].firstMatch.exists)
+        let destination = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("New planned set.xml")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+
+        for replaceWithDirectory in [false, true] {
+            reveal(export, in: app); export.click()
+            let confirm = app.sheets.buttons["Export"]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
+            let savedPath = app.staticTexts["native-export-saved-path"].firstMatch
+            XCTAssertTrue(savedPath.waitForExistence(timeout: 15))
+            XCTAssertEqual(URL(fileURLWithPath: savedPath.value as? String ?? savedPath.label).resolvingSymlinksInPath().path,
+                           destination.resolvingSymlinksInPath().path)
+            let show = app.buttons["native-export-reveal"].firstMatch
+            reveal(show, in: app)
+            if !replaceWithDirectory {
+                let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+                shot.name = "native-export-location-light"; shot.lifetime = .keepAlways; add(shot)
+            }
+            // Only this test-owned export is removed; source audio remains unchanged.
+            try FileManager.default.removeItem(at: destination)
+            if replaceWithDirectory { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false) }
+            show.click()
+            let error = app.staticTexts["native-export-error"].firstMatch
+            XCTAssertTrue(error.waitForExistence(timeout: 10))
+            XCTAssertTrue((error.value as? String ?? error.label).contains("no longer at this location"))
+            XCTAssertFalse(show.exists)
+            XCTAssertFalse(savedPath.exists)
+            XCTAssertFalse(message.exists, "Missing export must clear the old saved-success message")
+            XCTAssertEqual(try Data(contentsOf: fixture), original)
+        }
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = "native-export-location-recovery"; shot.lifetime = .keepAlways; add(shot)
+        reveal(preview, in: app); preview.click()
+        XCTAssertFalse(app.staticTexts["native-export-error"].firstMatch.exists)
+    }
+
+    @MainActor
     func testNativeDJXMLExportRefusesChangedSource() throws {
         let (fixture, _) = try generatedFixture()
         let app = launchApp()

@@ -8,11 +8,13 @@ results_dir="$(mktemp -d "$results_parent/booth-buddy-verify.XXXXXX")"
 printf 'BOOTH BUDDY verification artifacts: %s\n' "$results_dir"
 finish() {
   status=$?
-  if [[ -d "$results_dir/UI.xcresult" ]]; then
-    xcrun xcresulttool export attachments --path "$results_dir/UI.xcresult" \
-      --output-path "$results_dir/screenshots" > "$results_dir/screenshots.log" 2>&1 \
-      || printf 'Screenshot export failed; see %s/screenshots.log\n' "$results_dir"
-  fi
+  for bundle in UI UI-retry; do
+    if [[ -d "$results_dir/$bundle.xcresult" ]]; then
+      xcrun xcresulttool export attachments --path "$results_dir/$bundle.xcresult" \
+        --output-path "$results_dir/$bundle-screenshots" > "$results_dir/$bundle-screenshots.log" 2>&1 \
+        || printf 'Screenshot export failed; see %s/%s-screenshots.log\n' "$results_dir" "$bundle"
+    fi
+  done
   printf 'Verification exit: %s; artifacts: %s\n' "$status" "$results_dir"
   exit "$status"
 }
@@ -28,9 +30,7 @@ build_python="${AUTOCUE_BUILD_PYTHON:-$HOME/autocue-mac-build/build-env/bin/pyth
 xcodebuild -project "$project_dir/AutoCueStudio.xcodeproj" -scheme AutoCueStudio \
   -destination 'platform=macOS' -derivedDataPath "$results_dir/DerivedData" \
   build-for-testing analyze > "$results_dir/native-build.log" 2>&1
-xcodebuild -project "$project_dir/AutoCueStudio.xcodeproj" -scheme AutoCueStudio \
-  -destination 'platform=macOS' -derivedDataPath "$results_dir/DerivedData" \
-  -resultBundlePath "$results_dir/UI.xcresult" -parallel-testing-enabled NO test-without-building > "$results_dir/native.log" 2>&1
+bash "$project_dir/verify_native_ui.sh" "$project_dir" "$results_dir"
 xcodebuild -project "$project_dir/AutoCueStudio.xcodeproj" -scheme AutoCueStudio \
   -configuration Release -destination 'platform=macOS' \
   -derivedDataPath "$results_dir/ReleaseData" build > "$results_dir/release.log" 2>&1

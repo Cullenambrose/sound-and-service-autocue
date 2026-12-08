@@ -16,7 +16,9 @@ The file save is explicit, private and atomic with no overwrite, even if a save 
 
 The December 1 native macOS UI suite passed all **44 tests, zero failures**, including all three target export paths, no-overwrite protection and changed-source refusal. See `DJ-COMPATIBILITY-VERIFICATION-2026-12-01.md` for exact build/test results and screenshot findings. These app-side checks do not close installed-target acceptance below.
 
-Successful current-crate exports now show a selectable full saved path and explicit **Show in Finder**, with no automatic DJ-app launch or import. A failed/canceled new attempt clears the old success action. The export-location milestone passed seven focused UI scenarios, followed by both XML flows after a teal-color correction; see `NATIVE-EXPORT-HANDOFF-VERIFICATION-2026-12-06.md`. Full-current-source UI coverage remains to rerun before release.
+Successful current-crate exports now show a selectable full saved path and explicit **Show in Finder**, with no automatic DJ-app launch or import. A failed/canceled new attempt clears the old success action. The export-location milestone passed seven focused UI scenarios, followed by both XML flows after a teal-color correction; see `NATIVE-EXPORT-HANDOFF-VERIFICATION-2026-12-06.md`. That checkpoint had focused-only coverage; the full-suite follow-up below supersedes that limit.
+
+Current follow-up: the **full 45-case native macOS UI suite passed, zero failures, 1606.007 seconds**, including all target export flows and new light-mode cancellation/missing-location recovery. See `NATIVE-EXPORT-RECOVERY-VERIFICATION-2026-12-08.md`. This closes the older milestone's focused-only UI scope; installed-target import/playback acceptance below is still open.
 
 ## Acceptance required for each target
 
