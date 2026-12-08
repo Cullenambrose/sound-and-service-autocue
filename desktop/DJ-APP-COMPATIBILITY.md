@@ -20,6 +20,8 @@ Successful current-crate exports now show a selectable full saved path and expli
 
 Current follow-up: the **full 45-case native macOS UI suite passed, zero failures, 1606.007 seconds**, including all target export flows and new light-mode cancellation/missing-location recovery. See `NATIVE-EXPORT-RECOVERY-VERIFICATION-2026-12-08.md`. This closes the older milestone's focused-only UI scope; installed-target import/playback acceptance below is still open.
 
+Incoming-file review is now available for an explicitly selected rekordbox-format XML (track-ID playlists only), including files used for the djay XML-source handoff. It displays source path/hash, folders and ordered/repeated memberships; no media or DJ database is opened and no catalog adoption occurs. See `NATIVE-DJ-XML-REVIEW-2026-12-08.md` for limits, manual proof and current blocked UI-automation scope. The previous full 45-case pass predates this new review; the 46-case suite still needs a successful run.
+
 ## Acceptance required for each target
 
 1. Record exact app/macOS versions in an isolated test account; import only generated or explicitly authorized disposable fixture audio.

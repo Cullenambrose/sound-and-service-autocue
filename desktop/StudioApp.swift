@@ -628,6 +628,108 @@ enum NativeSeratoPlaylist {
     }
 }
 
+// A file snapshot for read-only playlist review, never catalog or DJ-database adoption.
+struct NativeDJXMLTrack: Codable {
+    let id: String
+    let name: String
+    let artist: String
+    let path: String
+}
+struct NativeDJXMLPlaylist: Codable, Identifiable {
+    let id: Int
+    let folders: [String]
+    let name: String
+    let tracks: [NativeDJXMLTrack]
+}
+struct NativeDJXMLReview: Codable {
+    let tracks: Int
+    let playlists: [NativeDJXMLPlaylist]
+
+    static func read(_ data: Data) throws -> NativeDJXMLReview {
+        func reject(_ detail: String) -> NSError { nativeWorkflowError("Cannot review this DJ XML: " + detail) }
+        guard data.count <= 8 * 1024 * 1024, let text = String(data: data, encoding: .utf8) else {
+            throw reject("choose a UTF-8 XML file no larger than 8 MB.")
+        }
+        guard !text.uppercased().contains("<!DOCTYPE"), !text.uppercased().contains("<!ENTITY") else {
+            throw reject("document types and entity declarations are unsupported.")
+        }
+        let document = try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
+        guard document.characterEncoding == nil || ["utf-8", "utf8"].contains(document.characterEncoding!.lowercased()) else {
+            throw reject("only UTF-8 XML encoding is supported.")
+        }
+        guard let root = document.rootElement(), root.name == "DJ_PLAYLISTS", (root.uri ?? "").isEmpty,
+              root.attribute(forName: "Version")?.stringValue == "1.0.0",
+              root.elements(forName: "COLLECTION").count == 1,
+              root.elements(forName: "PLAYLISTS").count == 1 else {
+            throw reject("expected DJ_PLAYLISTS version 1.0.0 with one collection and playlist tree.")
+        }
+        func count(_ element: XMLElement, _ key: String, actual: Int) throws {
+            guard element.attribute(forName: key)?.stringValue == String(actual) else { throw reject("a declared \(key) count does not match its contents.") }
+        }
+        func trackID(_ raw: String?) throws -> String {
+            guard let raw, !raw.isEmpty, raw.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == "-") }),
+                  let value = Int32(raw) else { throw reject("a track ID is missing or invalid.") }
+            return String(value)
+        }
+        let collection = root.elements(forName: "COLLECTION")[0]
+        let records = collection.elements(forName: "TRACK")
+        guard records.count <= 10000 else { throw reject("the review limit is 10,000 collection tracks.") }
+        try count(collection, "Entries", actual: records.count)
+        var tracks: [String: NativeDJXMLTrack] = [:]
+        for record in records {
+            let id = try trackID(record.attribute(forName: "TrackID")?.stringValue)
+            guard tracks[id] == nil else { throw reject("duplicate track IDs are ambiguous.") }
+            guard let location = record.attribute(forName: "Location")?.stringValue,
+                  let uri = URLComponents(string: location), uri.string == location, uri.scheme?.lowercased() == "file",
+                  (uri.host ?? "").lowercased() == "localhost", uri.user == nil, uri.password == nil,
+                  uri.port == nil, uri.query == nil, uri.fragment == nil,
+                  let path = uri.percentEncodedPath.removingPercentEncoding, path.hasPrefix("/"), path != "/",
+                  !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                throw reject("only absolute file://localhost/ track locations are supported.")
+            }
+            tracks[id] = NativeDJXMLTrack(id: id, name: record.attribute(forName: "Name")?.stringValue ?? "",
+                                         artist: record.attribute(forName: "Artist")?.stringValue ?? "", path: path)
+        }
+        var playlists: [NativeDJXMLPlaylist] = []
+        var nodes = 0
+        var memberships = 0
+        func visit(_ node: XMLElement, folders: [String], depth: Int) throws {
+            nodes += 1
+            guard depth <= 16, nodes <= 2000, let name = node.attribute(forName: "Name")?.stringValue, !name.isEmpty else {
+                throw reject("playlist nesting, node count or names exceed the review limits.")
+            }
+            switch node.attribute(forName: "Type")?.stringValue {
+            case "0":
+                let children = node.elements(forName: "NODE")
+                guard node.elements(forName: "TRACK").isEmpty else { throw reject("folders cannot contain track memberships.") }
+                try count(node, "Count", actual: children.count)
+                let names = children.compactMap { $0.attribute(forName: "Name")?.stringValue }
+                guard Set(names).count == names.count else { throw reject("duplicate names in the same folder are ambiguous.") }
+                for child in children { try visit(child, folders: depth == 0 ? [] : folders + [name], depth: depth + 1) }
+            case "1":
+                guard depth > 0, node.attribute(forName: "KeyType")?.stringValue == "0", node.elements(forName: "NODE").isEmpty else {
+                    throw reject("this review supports track-ID playlists (KeyType 0) inside a root folder.")
+                }
+                let entries = node.elements(forName: "TRACK")
+                try count(node, "Entries", actual: entries.count)
+                memberships += entries.count
+                guard playlists.count < 1000, memberships <= 20000 else { throw reject("the review limit is 1,000 playlists and 20,000 memberships.") }
+                let ordered = try entries.map { entry -> NativeDJXMLTrack in
+                    let id = try trackID(entry.attribute(forName: "Key")?.stringValue)
+                    guard let track = tracks[id] else { throw reject("a playlist references a missing collection track.") }
+                    return track
+                }
+                playlists.append(NativeDJXMLPlaylist(id: playlists.count, folders: folders, name: name, tracks: ordered))
+            default: throw reject("a playlist node has an unsupported type.")
+            }
+        }
+        let roots = root.elements(forName: "PLAYLISTS")[0].elements(forName: "NODE")
+        guard roots.count == 1, roots[0].attribute(forName: "Type")?.stringValue == "0" else { throw reject("expected one playlist root folder.") }
+        try visit(roots[0], folders: [], depth: 0)
+        return NativeDJXMLReview(tracks: records.count, playlists: playlists)
+    }
+}
+
 enum NativeDJXMLTarget: String, CaseIterable {
     case rekordbox, djay
     var buttonTitle: String { self == .rekordbox ? "Export to rekordbox…" : "Export for djay (XML)…" }
@@ -1924,6 +2026,7 @@ struct LibraryDetailEditor: View {
         NativeInboxReviewRecoveryView(controller: controller)
         NativeMonitorRecoveryView(controller: controller)
         NativeReassociationRecoveryView(controller: controller)
+        NativeDJXMLReviewView()
         NativeLibraryIndexView(controller: controller)
         CatalogSearchView(controller: controller)
         NativeDetailBoundaryNote(
@@ -2135,12 +2238,90 @@ struct LibraryOverview: View {
             LibraryScanCard(controller: controller, rootPath: $drafts.rootPath,
                             scanMessage: $drafts.scanMessage, isScanning: $drafts.isScanning,
                             openDetailedWorkspace: openDetailedWorkspace)
+            NativeDJXMLReviewView()
             NativeActionCard(
                 title: "Search indexed music",
                 detail: "Find titles, artists, versions and genres in your local index.",
                 systemImage: "line.3.horizontal.decrease.circle",
                 action: openDetailedWorkspace
             )
+        }
+    }
+}
+
+struct NativeDJXMLReviewView: View {
+    @State private var review: NativeDJXMLReview?
+    @State private var sourcePath = ""
+    @State private var fingerprint = ""
+    @State private var selected = 0
+    @State private var busy = false
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Review a DJ playlist file", systemImage: "doc.text.magnifyingglass").font(.headline)
+            Text("Choose a rekordbox-format XML file to inspect its playlists before planning an import. This review changes no catalog, audio or DJ library. djay's XML source uses this format too; native djay databases and Serato crates are not read here.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button(busy ? "Reading XML…" : "Review DJ playlist XML…", action: choose)
+                .accessibilityIdentifier("djxml-review-choose").disabled(busy)
+            if let review {
+                Text("\(review.tracks) collection tracks · \(review.playlists.count) playlists")
+                    .font(.subheadline.weight(.semibold)).accessibilityIdentifier("djxml-review-counts")
+                Text("Source snapshot: \(sourcePath)").font(.caption).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("djxml-review-source")
+                Text("XML SHA-256: \(fingerprint)").font(.caption2).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Snapshot only. Referenced media has not been opened or verified. Titles/artists are declarations in this XML; cues, beatgrids and other metadata are not imported.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !review.playlists.isEmpty {
+                    Picker("Playlist to review", selection: $selected) {
+                        ForEach(review.playlists) { item in Text((item.folders + [item.name]).joined(separator: " / ")).tag(item.id) }
+                    }.accessibilityIdentifier("djxml-review-playlist")
+                    if let playlist = review.playlists.first(where: { $0.id == selected }) {
+                        Text("\(playlist.tracks.count) ordered memberships · showing first \(min(100, playlist.tracks.count))")
+                            .font(.caption).accessibilityIdentifier("djxml-review-memberships")
+                        ForEach(Array(playlist.tracks.prefix(100).enumerated()), id: \.offset) { index, track in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(index + 1). \(track.name.isEmpty ? "Untitled in XML" : track.name)").font(.caption.weight(.medium))
+                                if !track.artist.isEmpty { Text(track.artist).font(.caption).foregroundStyle(.secondary) }
+                                Text(track.path).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }.accessibilityIdentifier("djxml-review-track-\(index)")
+                        }
+                    }
+                }
+                Button("Clear file review") { clear() }.accessibilityIdentifier("djxml-review-clear")
+            }
+            if !message.isEmpty { Text(message).font(.caption).textSelection(.enabled).accessibilityIdentifier("djxml-review-message") }
+        }
+        .padding(18).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func clear() { review = nil; sourcePath = ""; fingerprint = ""; selected = 0; message = "" }
+    private func choose() {
+        guard let window = NSApp.keyWindow else { return }
+        clear()
+        let panel = NSOpenPanel()
+        panel.title = "Review DJ playlist XML"
+        panel.prompt = "Review XML"
+        panel.allowedContentTypes = [.xml]
+        panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { message = "File review canceled."; return }
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    let result = try await Task.detached(priority: .userInitiated) {
+                        let handle = try FileHandle(forReadingFrom: url)
+                        defer { try? handle.close() }
+                        let data = try handle.read(upToCount: 8 * 1024 * 1024 + 1) ?? Data()
+                        let parsed = try NativeDJXMLReview.read(data)
+                        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                        return (parsed, hash)
+                    }.value
+                    review = result.0; fingerprint = result.1; sourcePath = url.path
+                } catch { message = error.localizedDescription }
+            }
         }
     }
 }

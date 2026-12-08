@@ -692,6 +692,45 @@ final class AutoCueStudioUITests: XCTestCase {
     }
 
     @MainActor
+    func testNativeDJXMLFileReviewPreservesSourceAndDoesNotImport() throws {
+        let source = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("DJ source review.xml")
+        let document = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="1"><TRACK TrackID="1" Name="Declared title" Artist="Declared artist" Location="file://localhost/does-not-exist/test.wav"/></COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT" Count="1"><NODE Type="1" Name="Repeated set" KeyType="0" Entries="2"><TRACK Key="1"/><TRACK Key="1"/></NODE></NODE></PLAYLISTS></DJ_PLAYLISTS>
+        """
+        let bytes = Data(document.utf8); try bytes.write(to: source)
+        let app = launchApp()
+        let choose = app.buttons["djxml-review-choose"].firstMatch
+        reveal(choose, in: app); choose.click()
+        XCTAssertTrue(app.sheets.buttons["Review XML"].waitForExistence(timeout: 10))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(source.path); app.typeKey(.return, modifierFlags: [])
+        let confirm = app.sheets.buttons["Review XML"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
+        let counts = app.staticTexts["djxml-review-counts"].firstMatch
+        XCTAssertTrue(counts.waitForExistence(timeout: 15), app.debugDescription)
+        let summary = counts.value as? String ?? counts.label
+        XCTAssertTrue(summary.contains("1 collection tracks · 1 playlists"))
+        XCTAssertTrue(summary.contains(source.lastPathComponent))
+        let memberships = app.staticTexts["djxml-review-memberships"].firstMatch
+        XCTAssertTrue((memberships.value as? String ?? memberships.label).contains("2 ordered memberships"))
+        // Text queries also verify the repeated membership is rendered in order.
+        let orderedText = memberships.value as? String ?? memberships.label
+        let first = try XCTUnwrap(orderedText.range(of: "1. Declared title"))
+        let second = try XCTUnwrap(orderedText.range(of: "2. Declared title"))
+        XCTAssertLessThan(first.lowerBound, second.lowerBound)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        let database = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("library.sqlite3")
+        let count = try outputOf("/usr/bin/sqlite3", [database.path, "SELECT count(*) FROM personal_crates;"])
+        XCTAssertEqual(String(data: count, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), "0")
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = "native-djxml-file-review"; shot.lifetime = .keepAlways; add(shot)
+        let clear = app.buttons["djxml-review-clear"].firstMatch; reveal(clear, in: app); clear.click()
+        XCTAssertFalse(counts.exists)
+        XCTAssertFalse(app.staticTexts["djxml-review-source"].firstMatch.exists)
+    }
+
+    @MainActor
     func testNativeLightAppearanceAndKeyboardNavigation() throws {
         let app = launchApp(additionalArguments: ["--test-light-appearance"])
         app.buttons["sidebar-library"].click()

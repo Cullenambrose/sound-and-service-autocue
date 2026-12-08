@@ -33,6 +33,12 @@ class NativePlaylistVerificationTests(unittest.TestCase):
         verifier = source[source.index("enum NativePlaylistZIP {"):source.index("struct NativePlanApprovalView:")]
         harness = '''
 let arguments = CommandLine.arguments
+if arguments.count > 2 && arguments[1] == "--review-xml" {
+    do {
+        let review = try NativeDJXMLReview.read(Data(contentsOf: URL(fileURLWithPath: arguments[2])))
+        FileHandle.standardOutput.write(try JSONEncoder().encode(review)); exit(0)
+    } catch { print(error.localizedDescription); exit(1) }
+}
 if arguments.count > 2 && arguments[1] == "--xml-manifest" {
     do {
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -218,6 +224,73 @@ do {
             if accepted and serato:
                 self.assertEqual(result.stdout, "#EXTM3U\n" + "".join(entry["path"] + "\n" for entry in manifest["entries"]))
             self.assertEqual({path.name for path in root.iterdir()}, {"input.zip", "expected.json"})
+
+    def review_xml(self, document, accepted=True):
+        with tempfile.TemporaryDirectory(prefix="booth-xml-review-") as temporary:
+            source = Path(temporary) / "selected.xml"
+            data = document.encode("utf-8") if isinstance(document, str) else document
+            source.write_bytes(data)
+            result = subprocess.run([str(self.binary), "--review-xml", str(source)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(source.read_bytes(), data)
+            self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+            return json.loads(result.stdout) if accepted else None
+
+    def review_document(self, tracks=None, tree=None):
+        tracks = tracks if tracks is not None else '<TRACK TrackID="7" Name="Café &amp; 🎧" Artist="Declared artist" Location="file://localhost/no-media/Cafe%CC%81%20%23%25.wav"/>'
+        tree = tree if tree is not None else '<NODE Type="1" Name="Set" KeyType="0" Entries="2"><TRACK Key="7"/><TRACK Key="7"/></NODE>'
+        return f'<DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="1">{tracks}</COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT" Count="1">{tree}</NODE></PLAYLISTS></DJ_PLAYLISTS>'
+
+    def test_xml_review_keeps_declared_unicode_order_repetition_and_unverified_paths(self):
+        result = self.review_xml(self.review_document())
+        self.assertEqual(result["tracks"], 1)
+        self.assertEqual(result["playlists"][0]["name"], "Set")
+        entries = result["playlists"][0]["tracks"]
+        self.assertEqual([e["id"] for e in entries], ["7", "7"])
+        self.assertEqual(entries[0]["name"], "Café & 🎧")
+        self.assertEqual(entries[0]["path"], "/no-media/Cafe\u0301 #%.wav")
+        self.assertEqual(entries[0]["artist"], "Declared artist")
+
+    def test_xml_review_preserves_nested_folder_provenance_and_empty_playlists(self):
+        tree = '<NODE Type="0" Name="Wedding / A" Count="1"><NODE Type="1" Name="Empty" KeyType="0" Entries="0"/></NODE>'
+        result = self.review_xml(self.review_document(tree=tree))
+        self.assertEqual(result["playlists"][0]["folders"], ["Wedding / A"])
+        self.assertEqual(result["playlists"][0]["tracks"], [])
+
+    def test_xml_review_roundtrips_production_export_without_invented_tags(self):
+        result = self.review_xml(ET.tostring(self.xml_export(self.manifest()), encoding="utf-8"))
+        self.assertEqual(result["tracks"], 2)
+        self.assertEqual(result["playlists"][0]["tracks"][0]["artist"], "")
+
+    def test_xml_review_rejects_entities_encoding_and_oversize_files(self):
+        document = self.review_document()
+        self.review_xml('<!DOCTYPE DJ_PLAYLISTS [<!ENTITY x SYSTEM "file:///tmp/never-read">]>' + document, False)
+        self.review_xml(document.encode("utf-16"), False)
+        self.review_xml('<?xml version="1.0" encoding="ISO-8859-1"?>' + document, False)
+        self.review_xml(b" " * (8 * 1024 * 1024 + 1), False)
+        self.review_xml(document[:-12], False)
+
+    def test_xml_review_rejects_ambiguous_or_missing_ids_and_counts(self):
+        document = self.review_document()
+        for invalid in [document.replace('Key="7"', 'Key="8"'), document.replace('Entries="2"', 'Entries="1"'),
+                        document.replace('Count="1"', 'Count="0"'), document.replace('TrackID="7"', 'TrackID="bad"'),
+                        document.replace('KeyType="0"', 'KeyType="1"'), document.replace('Version="1.0.0"', 'Version="2"')]:
+            self.review_xml(invalid, False)
+        self.review_xml(document.replace('</COLLECTION>', '<TRACK TrackID="07" Location="file://localhost/a"/></COLLECTION>').replace('Entries="1"', 'Entries="2"'), False)
+
+    def test_xml_review_rejects_remote_relative_or_control_character_locations(self):
+        document = self.review_document()
+        for location in ['https://example.com/song', 'file://other-host/song', 'file:relative.wav',
+                         'file://localhost/song?token=x', 'file://localhost/song#fragment', 'file://localhost/a%00b',
+                         'file://user@localhost/song', 'file://localhost/', 'file://localhost/a%ZZ', 'file://localhost/a b']:
+            self.review_xml(document.replace('file://localhost/no-media/Cafe%CC%81%20%23%25.wav', location), False)
+
+    def test_xml_review_rejects_deep_trees_and_duplicate_sibling_names(self):
+        leaf = '<NODE Type="1" Name="Set" KeyType="0" Entries="0"/>'
+        self.review_xml(self.review_document(tree=leaf + leaf).replace('Count="1"', 'Count="2"'), False)
+        tree = leaf
+        for _ in range(17):
+            tree = '<NODE Type="0" Name="Folder" Count="1">' + tree + '</NODE>'
+        self.review_xml(self.review_document(tree=tree), False)
 
     def xml_export(self, manifest, accepted=True):
         result = subprocess.run([str(self.binary), "--xml-manifest", json.dumps(manifest, ensure_ascii=False)], capture_output=True, text=True)
