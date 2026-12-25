@@ -305,6 +305,10 @@ final class AppModel {
         guard let sheet = sheets[bookingID], sheet.event.canWriteCrates, isConnected else { return }
         do {
             try await makeClient().sendPrepStatus(PrepStatusReport(sheet: sheet, exportName: exportName, exportTargets: targets))
+        } catch SyncError.planChanged {
+            // The client changed the plan after the refresh this prep used: show the new plan and say so.
+            await refresh()
+            errorMessage = "Your files were saved, but the client changed the music plan after your last refresh. Booth Buddy refreshed it. Check what changed, then prep again."
         } catch {
             errorMessage = "Your files were saved, but the booking site didn't get the prep update. " + describe(error)
         }

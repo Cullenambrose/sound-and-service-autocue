@@ -47,6 +47,18 @@ struct PrepView: View {
 
             readinessLine
 
+            if let change = event.planChangeSummary {
+                Label(change, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout.weight(.medium))
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel(change)
+            } else if let last = event.lastPrep {
+                Label("Last prep: \(last.summary).", systemImage: "checkmark.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+
             if !event.canWriteCrates {
                 Label("The client is still planning. You can preview and save playlist files now. Serato crates are written once the client confirms the plan.",
                       systemImage: "info.circle")

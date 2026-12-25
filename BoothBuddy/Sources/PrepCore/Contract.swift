@@ -4,7 +4,7 @@ import Foundation
 /// booking platform's JSON exactly; the app never invents fields.
 public enum PrepContract {
     public static let supportedMajor = 2
-    public static let version = "2.0.0"
+    public static let version = "2.1.0"
 
     /// Throws unless `version` has major `2`.
     public static func checkVersion(_ version: String) throws {
@@ -108,6 +108,14 @@ public struct BookingEvent: Codable, Equatable, Sendable, Identifiable {
     public var planUpdatedAt: String?
     public var music: Music
     public var preferences: Preferences?
+    /// 2.1: fingerprint of the plan this feed describes; sent back with the prep report.
+    public var planFingerprint: String?
+    /// 2.1: the last prep report the site has for this gig, from any of the DJ's Macs.
+    public var lastPrep: LastPrep?
+    /// 2.1: true when the client changed the plan after that prep.
+    public var changedSinceLastPrep: Bool?
+    /// 2.1: what changed since that prep.
+    public var changesSinceLastPrep: PlanChanges?
 
     public var id: String { bookingId }
 
@@ -122,16 +130,41 @@ public struct BookingEvent: Codable, Equatable, Sendable, Identifiable {
         case plannerStatus = "planner_status"
         case planUpdatedAt = "plan_updated_at"
         case music, preferences
+        case planFingerprint = "plan_fingerprint"
+        case lastPrep = "last_prep"
+        case changedSinceLastPrep = "changed_since_last_prep"
+        case changesSinceLastPrep = "changes_since_last_prep"
     }
 
     public init(bookingId: String, eventDate: String, timezone: String = "America/Los_Angeles",
                 startTime: String? = nil, durationHours: Double? = nil, eventType: String? = nil,
                 clientFirstName: String, plannerStatus: PlannerStatus?, planUpdatedAt: String? = nil,
-                music: Music, preferences: Preferences? = nil) {
+                music: Music, preferences: Preferences? = nil, planFingerprint: String? = nil,
+                lastPrep: LastPrep? = nil, changedSinceLastPrep: Bool? = nil, changesSinceLastPrep: PlanChanges? = nil) {
         self.bookingId = bookingId; self.eventDate = eventDate; self.timezone = timezone
         self.startTime = startTime; self.durationHours = durationHours; self.eventType = eventType
         self.clientFirstName = clientFirstName; self.plannerStatus = plannerStatus
         self.planUpdatedAt = planUpdatedAt; self.music = music; self.preferences = preferences
+        self.planFingerprint = planFingerprint; self.lastPrep = lastPrep
+        self.changedSinceLastPrep = changedSinceLastPrep; self.changesSinceLastPrep = changesSinceLastPrep
+    }
+
+    /// The client changed the plan since this gig was last prepped (false on a 2.0 site).
+    public var planChangedSinceLastPrep: Bool { changedSinceLastPrep ?? false }
+
+    /// "The client changed the plan since your last prep: put 1 song on do not play and added 2 songs."
+    public var planChangeSummary: String? {
+        guard planChangedSinceLastPrep else { return nil }
+        guard let changes = changesSinceLastPrep, let line = changes.summary else {
+            return "The client changed the plan since your last prep."
+        }
+        return "The client changed the plan since your last prep: \(line)."
+    }
+
+    /// Sent back with the prep report only when it has the shape the site gives (16 lowercase hex).
+    public var validPlanFingerprint: String? {
+        guard let fp = planFingerprint, fp.count == 16, fp.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else { return nil }
+        return fp
     }
 
     public var canWriteCrates: Bool { plannerStatus?.allowsCrateWrites ?? false }
@@ -140,6 +173,71 @@ public struct BookingEvent: Codable, Equatable, Sendable, Identifiable {
     public var displayTitle: String {
         let type = (eventType ?? "event").replacingOccurrences(of: "_", with: " ")
         return "\(clientFirstName), \(type)"
+    }
+}
+
+/// 2.1: the site's last stored prep report for a gig.
+public struct LastPrep: Codable, Equatable, Sendable {
+    public var preparedAt: String?
+    public var matchedCount: Int
+    public var missingCount: Int
+    public var exportName: String?
+    public var deviceName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case preparedAt = "prepared_at", matchedCount = "matched_count", missingCount = "missing_count"
+        case exportName = "export_name", deviceName = "device_name"
+    }
+
+    public init(preparedAt: String? = nil, matchedCount: Int, missingCount: Int, exportName: String? = nil, deviceName: String? = nil) {
+        self.preparedAt = preparedAt; self.matchedCount = matchedCount; self.missingCount = missingCount
+        self.exportName = exportName; self.deviceName = deviceName
+    }
+
+    /// "38 of 41 songs found on Studio Mac"
+    public var summary: String {
+        let total = matchedCount + missingCount
+        let found = missingCount == 0 ? "All \(total) \(total == 1 ? "song" : "songs") found" : "\(matchedCount) of \(total) songs found"
+        return deviceName.map { "\(found) on \($0)" } ?? found
+    }
+}
+
+/// 2.1: one song added, removed or moved since the last prep. `list` is do_not_play, moment,
+/// timeline, must_play or maybe; `label` is "Artist - Title".
+public struct PlanChange: Codable, Equatable, Sendable {
+    public var list: String
+    public var label: String
+    public var from: String?
+    public init(list: String, label: String, from: String? = nil) { self.list = list; self.label = label; self.from = from }
+}
+
+public struct PlanChanges: Codable, Equatable, Sendable {
+    public var added: [PlanChange]
+    public var removed: [PlanChange]
+    public var moved: [PlanChange]
+
+    public init(added: [PlanChange] = [], removed: [PlanChange] = [], moved: [PlanChange] = []) {
+        self.added = added; self.removed = removed; self.moved = moved
+    }
+
+    public var count: Int { added.count + removed.count + moved.count }
+
+    /// Songs that are now on do not play, worst first in every summary.
+    public var nowDoNotPlay: [PlanChange] { (moved + added).filter { $0.list == "do_not_play" } }
+
+    /// "put 1 song on do not play, added 2 songs and took off 1 song", worded like the DJ's booking page.
+    public var summary: String? {
+        func n(_ count: Int) -> String { "\(count) \(count == 1 ? "song" : "songs")" }
+        var parts: [String] = []
+        let dnp = nowDoNotPlay.count
+        if dnp > 0 { parts.append("put \(n(dnp)) on do not play") }
+        let addedOther = added.filter { $0.list != "do_not_play" }.count
+        let movedOther = moved.filter { $0.list != "do_not_play" }.count
+        if addedOther > 0 { parts.append("added \(n(addedOther))") }
+        if movedOther > 0 { parts.append("moved \(n(movedOther)) to another list") }
+        if !removed.isEmpty { parts.append("took off \(n(removed.count))") }
+        guard let last = parts.last else { return nil }
+        return parts.count == 1 ? last : parts.dropLast().joined(separator: ", ") + " and " + last
     }
 }
 

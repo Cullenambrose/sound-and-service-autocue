@@ -14,6 +14,8 @@ public enum SyncError: Error, Equatable, CustomStringConvertible {
     case pairingExpired
     case pairingDenied
     case invalidSiteAddress
+    /// 2.1: the client changed the plan after the feed this prep used. Refresh and prep again.
+    case planChanged
 
     public var description: String {
         switch self {
@@ -24,6 +26,7 @@ public enum SyncError: Error, Equatable, CustomStringConvertible {
         case .pairingExpired: return "The connection code expired. Start again to get a new code."
         case .pairingDenied: return "The connection was cancelled in your booking account."
         case .invalidSiteAddress: return "Enter your booking site's address, for example https://book.example.com."
+        case .planChanged: return "The client changed the music plan after your last refresh. Booth Buddy refreshed it. Check what changed, then prep again."
         }
     }
 }
@@ -177,8 +180,11 @@ public struct PrepSyncClient: Sendable {
             throw SyncError.disconnected("Your account is no longer an owner of this business, so Booth Buddy disconnected.")
         case 429:
             throw SyncError.server(status: 429, code: body?.code, message: "The booking site asked Booth Buddy to slow down. Try again in a minute.")
+        case 409 where body?.code == "plan_changed":
+            throw SyncError.planChanged
         case 503 where body?.code == "unavailable":
-            throw SyncError.server(status: 503, code: body?.code, message: "Booth Buddy connections aren't turned on for this booking site yet.")
+            let message = serverMessage?.isEmpty == false ? serverMessage! : "Booth Buddy connections aren't turned on for this booking site yet."
+            throw SyncError.server(status: 503, code: body?.code, message: message)
         default:
             let message = (serverMessage?.isEmpty == false ? serverMessage! : "The booking site had a problem")
             throw SyncError.server(status: response.statusCode, code: body?.code, message: "\(message) (error \(response.statusCode)).")

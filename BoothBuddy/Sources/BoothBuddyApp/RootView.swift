@@ -152,6 +152,11 @@ struct GigRow: View {
             Text(Formatting.date(event.eventDate, start: event.startTime)).font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 StatusChip(status: event.plannerStatus)
+                if event.planChangedSinceLastPrep {
+                    Label("Plan changed", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.medium)).foregroundStyle(.orange)
+                        .accessibilityLabel("The client changed the plan since your last prep")
+                }
                 if let sheet {
                     let r = sheet.readiness
                     if r.total > 0 { Text("\(r.found) of \(r.total) songs found").font(.caption).foregroundStyle(.secondary) }

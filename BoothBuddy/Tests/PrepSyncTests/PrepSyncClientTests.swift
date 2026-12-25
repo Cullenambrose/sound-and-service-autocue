@@ -86,7 +86,7 @@ final class PrepSyncClientTests: XCTestCase {
         let transport = MockTransport()
         transport.responses = [
             (500, #"{"error":"Database not configured","code":"unavailable"}"#),
-            (200, try fixture().replacingOccurrences(of: "\"2.0.0\"", with: "\"1.0.0\"")),
+            (200, try fixture().replacingOccurrences(of: "\"2.1.0\"", with: "\"1.0.0\"")),
             (401, #"{"error":"Invalid token","code":"unauthorized"}"#),
         ]
         let tokens = InMemoryTokenStore("ack_k")
@@ -119,6 +119,26 @@ final class PrepSyncClientTests: XCTestCase {
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
         XCTAssertEqual(body["booking_id"] as? String, event.bookingId)
         XCTAssertEqual(body["matched_count"] as? Int, 0)
+        XCTAssertEqual(body["plan_fingerprint"] as? String, event.planFingerprint)
+    }
+
+    func testStalePrepIsRefusedAsPlanChangedAndTheKeyIsKept() async throws {
+        let transport = MockTransport()
+        transport.responses = [
+            (409, #"{"error":"The client changed the plan since this refresh.","code":"plan_changed"}"#),
+            (503, #"{"error":"A client’s music plan couldn’t be read. Try again in a minute.","code":"unavailable"}"#),
+        ]
+        let tokens = InMemoryTokenStore("ack_k")
+        let client = PrepSyncClient(baseURL: base, transport: transport, tokens: tokens)
+        let event = try EventsResponse.decode(Data(try fixture().utf8)).events[0]
+        let report = PrepStatusReport(sheet: PrepBuilder.build(event, library: LibraryIndex([])), exportName: nil, exportTargets: [])
+        do { try await client.sendPrepStatus(report); XCTFail() } catch { XCTAssertEqual(error as? SyncError, .planChanged) }
+        XCTAssertEqual(try tokens.load(), "ack_k", "a changed plan never disconnects the Mac")
+        do { try await client.sendPrepStatus(report); XCTFail() } catch {
+            guard case let .server(status, _, message)? = error as? SyncError else { return XCTFail("\(error)") }
+            XCTAssertEqual(status, 503)
+            XCTAssertTrue(message.contains("music plan couldn’t be read"))
+        }
     }
 }
 

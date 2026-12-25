@@ -7,15 +7,15 @@ final class PrepBuilderTests: XCTestCase {
 
     func testMomentsComeFirstInOrderWithTheirSongs() throws {
         let moments = try sheet().entries(in: .moments)
-        XCTAssertEqual(moments.map { $0.moment?.title }, ["Grand entrance", "First dance", "Cake cutting"])
+        XCTAssertEqual(moments.map { $0.moment?.title }, ["Grand entrance", "First dance", "Parent dances", "Cake cutting", "Last dance"])
         // Free-text moment song is parsed and matched.
         XCTAssertEqual(moments[0].song?.title, "Crazy in Love")
         XCTAssertEqual(moments[0].chosenTrack?.title, "Crazy In Love (Clean)")
         // Structured moment song wins over free text.
         XCTAssertEqual(moments[1].chosenTrack?.artist, "Elvis Presley")
-        // A moment with no song picked yet stays on the list.
+        // Every big moment of the planner is listed (2.1), and one with no song picked yet stays on the list.
         XCTAssertNil(moments[2].song)
-        XCTAssertEqual(try sheet().momentsWithoutSong.count, 1)
+        XCTAssertEqual(try sheet().momentsWithoutSong.map { $0.moment?.title }, ["Parent dances", "Cake cutting", "Last dance"])
     }
 
     func testCleanEditsOnlyPrefersCleanFilesAndWarns() throws {

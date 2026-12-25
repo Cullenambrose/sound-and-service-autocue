@@ -5,7 +5,7 @@ import XCTest
 final class ContractTests: XCTestCase {
     func testDecodesFixture() throws {
         let response = try Fixture.events()
-        XCTAssertEqual(response.contractVersion, "2.0.0")
+        XCTAssertEqual(response.contractVersion, "2.1.0")
         XCTAssertEqual(response.organization.name, "Example DJ Co")
         XCTAssertEqual(response.events.count, 2)
         let sarah = response.events[0]
@@ -21,9 +21,61 @@ final class ContractTests: XCTestCase {
         XCTAssertNil(response.events[1].preferences)
     }
 
+    func testReadsPlanChangesSinceLastPrep() throws {
+        let response = try Fixture.events()
+        let sarah = response.events[0]
+        XCTAssertEqual(sarah.planFingerprint, "489470a1b8abbd72")
+        XCTAssertEqual(sarah.validPlanFingerprint, "489470a1b8abbd72")
+        XCTAssertEqual(sarah.lastPrep, LastPrep(preparedAt: "2027-03-08T20:00:00.000Z", matchedCount: 6, missingCount: 1,
+                                                exportName: "2027-03-14 Sarah wedding", deviceName: "Studio Mac"))
+        XCTAssertEqual(sarah.lastPrep?.summary, "6 of 7 songs found on Studio Mac")
+        XCTAssertTrue(sarah.planChangedSinceLastPrep)
+        XCTAssertEqual(sarah.changesSinceLastPrep?.added, [PlanChange(list: "maybe", label: "Mark Ronson ft. Bruno Mars - Uptown Funk")])
+        XCTAssertEqual(sarah.planChangeSummary, "The client changed the plan since your last prep: added 1 song.")
+        let jordan = response.events[1]
+        XCTAssertNil(jordan.lastPrep)
+        XCTAssertFalse(jordan.planChangedSinceLastPrep)
+        XCTAssertNil(jordan.planChangeSummary)
+        // Moments come in the planner's order, every big moment even before the client picks a song.
+        XCTAssertEqual(sarah.music.moments.map(\.title), ["Grand entrance", "First dance", "Parent dances", "Cake cutting", "Last dance"])
+        XCTAssertEqual(sarah.music.moments.map(\.order), [1, 2, 3, 4, 5])
+    }
+
+    func testAcceptsA20FeedWithoutTheNewFields() throws {
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixture.data("events-response")) as? [String: Any])
+        object["contract_version"] = "2.0.0"
+        var events = try XCTUnwrap(object["events"] as? [[String: Any]])
+        for i in events.indices {
+            for key in ["plan_fingerprint", "last_prep", "changed_since_last_prep", "changes_since_last_prep"] { events[i].removeValue(forKey: key) }
+        }
+        object["events"] = events
+        let response = try EventsResponse.decode(JSONSerialization.data(withJSONObject: object))
+        XCTAssertFalse(response.events[0].planChangedSinceLastPrep)
+        XCTAssertNil(response.events[0].validPlanFingerprint)
+        let sheet = PrepBuilder.build(response.events[0], library: sampleLibrary())
+        let report = PrepStatusReport(sheet: sheet, exportName: nil, exportTargets: [])
+        let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any]).keys
+        XCTAssertFalse(keys.contains("plan_fingerprint"), "no fingerprint is sent to a 2.0 site")
+    }
+
+    func testChangeSummaryPutsDoNotPlayFirst() {
+        let changes = PlanChanges(added: [PlanChange(list: "maybe", label: "a"), PlanChange(list: "maybe", label: "b")],
+                                  removed: [PlanChange(list: "must_play", label: "c")],
+                                  moved: [PlanChange(list: "do_not_play", label: "d", from: "must_play")])
+        XCTAssertEqual(changes.summary, "put 1 song on do not play, added 2 songs and took off 1 song")
+        XCTAssertEqual(changes.nowDoNotPlay.map(\.label), ["d"])
+        XCTAssertNil(PlanChanges().summary)
+        var event = BookingEvent(bookingId: "b", eventDate: "2027-01-01", clientFirstName: "A", plannerStatus: .locked, music: Music(),
+                                 planFingerprint: "NOT-HEX-0000000", changedSinceLastPrep: true)
+        XCTAssertNil(event.validPlanFingerprint)
+        XCTAssertEqual(event.planChangeSummary, "The client changed the plan since your last prep.")
+        event.changesSinceLastPrep = changes
+        XCTAssertEqual(event.planChangeSummary, "The client changed the plan since your last prep: put 1 song on do not play, added 2 songs and took off 1 song.")
+    }
+
     func testRefusesOtherMajorVersions() throws {
         var json = String(decoding: try Fixture.data("events-response"), as: UTF8.self)
-        json = json.replacingOccurrences(of: "\"2.0.0\"", with: "\"3.0.0\"")
+        json = json.replacingOccurrences(of: "\"2.1.0\"", with: "\"3.0.0\"")
         XCTAssertThrowsError(try EventsResponse.decode(Data(json.utf8))) { error in
             XCTAssertEqual(error as? PrepContractError, .unsupportedVersion("3.0.0"))
         }
@@ -60,7 +112,8 @@ final class ContractTests: XCTestCase {
         let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-03-12T10:00:00Z"))
         let report = PrepStatusReport(sheet: sheet, exportName: "2027-03-14 Sarah wedding", exportTargets: [.serato, .m3u], preparedAt: date)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), ["booking_id", "matched_count", "missing", "do_not_play_hits", "export_name", "export_targets", "prepared_at"])
+        XCTAssertEqual(Set(object.keys), ["booking_id", "matched_count", "missing", "do_not_play_hits", "export_name", "export_targets", "prepared_at", "plan_fingerprint"])
+        XCTAssertEqual(object["plan_fingerprint"] as? String, "489470a1b8abbd72")
         XCTAssertEqual(object["export_targets"] as? [String], ["serato", "m3u"])
         XCTAssertEqual(object["prepared_at"] as? String, "2027-03-12T10:00:00.000Z")
         let missing = try XCTUnwrap(object["missing"] as? [[String: Any]])

@@ -20,6 +20,8 @@ public struct PrepStatusReport: Codable, Equatable, Sendable {
     public var exportName: String?
     public var exportTargets: [String]
     public var preparedAt: String
+    /// 2.1: the feed's fingerprint for the plan this prep used. A stale one gets 409 plan_changed.
+    public var planFingerprint: String?
 
     enum CodingKeys: String, CodingKey {
         case bookingId = "booking_id"
@@ -29,6 +31,7 @@ public struct PrepStatusReport: Codable, Equatable, Sendable {
         case exportName = "export_name"
         case exportTargets = "export_targets"
         case preparedAt = "prepared_at"
+        case planFingerprint = "plan_fingerprint"
     }
 
     public init(sheet: PrepSheet, exportName: String?, exportTargets: [ExportTarget], preparedAt: Date = Date()) {
@@ -48,5 +51,6 @@ public struct PrepStatusReport: Codable, Equatable, Sendable {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         self.preparedAt = formatter.string(from: preparedAt)
+        planFingerprint = sheet.event.validPlanFingerprint
     }
 }

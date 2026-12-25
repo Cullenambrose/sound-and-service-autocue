@@ -25,8 +25,16 @@ booking site's address and presses Connect. Booth Buddy shows an 8-letter code a
 the site's Connect a Mac page; the signed-in owner checks the code and presses
 Connect this Mac. The app receives a connection key once and keeps it in the Keychain.
 The key works only for that DJ's business and stops working if it is revoked or the
-person is no longer an owner. Contract: [`contracts/prep-sync-v2.md`](contracts/prep-sync-v2.md);
-booking side: dj-booking-platform draft PR #74.
+person is no longer an owner, or after six months without a sync. Contract (2.1):
+[`contracts/prep-sync-v2.md`](contracts/prep-sync-v2.md), with the booking platform's example
+feed copied byte for byte in `contracts/fixtures/prep-sync-v2-events-response.json`.
+Booking side: dj-booking-platform draft PR #74 (2.1 rebuilt on the platform's newer branch).
+
+**Plan changed since your last prep (2.1).** Each gig carries the plan's fingerprint and the
+last prep report. When the client changed the plan after that prep, the gig list shows
+"Plan changed" and the gig says what changed, do-not-play first. The prep report sends the
+fingerprint back; if the plan moved on in between, the site answers `409 plan_changed` and
+Booth Buddy refreshes and says so instead of storing a stale report.
 
 **2. Pull each booking's music plan.** `GET /api/autocue/v2/events` returns confirmed
 bookings for the next 90 days with must-play, play-if-possible and do-not-play lists,
