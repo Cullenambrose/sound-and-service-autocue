@@ -350,7 +350,7 @@ def curated_playlist_evidence(db):
     return evidence
 
 
-def select_tracks(tracks, rule, *, index=None):
+def select_tracks(tracks, rule, *, index=None, apply_limit=True):
     rule = validate_rule(rule)
     def matches(track, node):
         tokens = node.get("q", "").casefold().split()
@@ -410,13 +410,13 @@ def select_tracks(tracks, rule, *, index=None):
             value = (-track.get("dj_rating", 0), track["title"].casefold())
         return value is None, value if value is not None else "", track["id"]
     found.sort(key=key)
-    return found[:rule["limit"]], len(found)
+    return (found[:rule["limit"]] if apply_limit else found), len(found)
 
 
-def search(db, rule):
+def search(db, rule, *, apply_limit=True):
     rule = validate_rule(rule)
     tracks, revision, index = _search_snapshot(db)
-    selected, total = select_tracks(tracks, rule, index=index)
+    selected, total = select_tracks(tracks, rule, index=index, apply_limit=apply_limit)
     return {"rule": rule, "tracks": copy.deepcopy(selected), "total": total, "library_revision": revision,
             "evidence": "Indexed metadata only. File availability and bytes are rechecked on approval/export. "
                         "Clean means tagged clean, not a listening certification."}

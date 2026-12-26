@@ -20,6 +20,7 @@ from . import server, catalog, personal_crates, studio_ai, studio_service, produ
 from . import library_operations, record_pools, studio_ingest, studio_organize, studio_assistant, studio_cleanup
 from . import studio_history, studio_event_reviews
 from setlist import SetlistContext, SongRequest, context_from_event, rank_next_song, rank_prep_crate, song_identity
+from setlist import solve_bridge
 from setlist.planning import plan_set, validate_policy
 from setlist.transitions import (full_file_timeline, project_wall_clock_timeline, transition_report,
                                  rebase_wall_clock_timeline, validate_playback, validate_wall_clock_start)
@@ -183,6 +184,39 @@ def event_candidates(tracks, event, playlist_evidence=None):
     }
 
 
+def bridge_suggestions(db, body):
+    studio_service.exact_fields(body, {"track_a_id", "track_b_id"},
+                                {"rule", "policy", "exclude", "limit", "event"})
+    a, b = body["track_a_id"], body["track_b_id"]
+    if any(not isinstance(key, str) or not key.strip() for key in (a, b)) or a == b:
+        raise ValueError("Choose two distinct exact string file IDs.")
+    limit = body.get("limit", 3)
+    if type(limit) is not int or not 1 <= limit <= 3:
+        raise ValueError("Bridge limit must be an integer from 1 to 3.")
+    policy = body.get("policy", {})
+    if not isinstance(policy, dict):
+        raise ValueError("Bridge policy must be an object.")
+    excluded = body.get("exclude", [])
+    for ids in (excluded, policy.get("exclude", [])):
+        if not isinstance(ids, list) or any(not isinstance(key, str) or not key.strip() for key in ids):
+            raise ValueError("Bridge exclusions must be an array of exact string file IDs.")
+    # The search rule scopes suggestions. The endpoints can be outside that scope.
+    endpoints = {t["id"]: t for t in studio_service.search(db, {"scope_ids": [a, b]})["tracks"]}
+    if a not in endpoints or b not in endpoints:
+        raise ValueError("Unknown or unavailable bridge endpoint file ID.")
+    library = studio_service.search(db, body.get("rule", {}), apply_limit="rule" in body)["tracks"]
+    if "event" in body:
+        library, _, _ = event_candidates(library, body["event"])
+    # Keep set exclusions separate from the bounded, validated planner policy.
+    blocked = set(excluded)
+    bridges = solve_bridge(endpoints[a], endpoints[b], (t for t in library if t["id"] not in blocked),
+                           policy=policy, limit=limit)
+    for item in bridges:
+        item["track"] = {key: item["track"][key] for key in ("id", "title", "artist", "path", "duration_s")
+                         if key in item["track"]}
+    return {"bridges": bridges}
+
+
 def dispatch(db, endpoint, body, dataset):
     if endpoint == "backup":
         from . import studio_backup
@@ -265,6 +299,8 @@ def dispatch(db, endpoint, body, dataset):
                                                 "optimize_playback": body.get("optimize_playback", False),
                                                 "event_start_time": body.get("event_start_time"),
                                                 "alternative": alternative})
+    if endpoint == "bridge":
+        return bridge_suggestions(db, body)
     if endpoint == "plan":
         studio_service.exact_fields(body, {"rule", "policy", "event"},
                                     {"playback", "optimize_playback", "event_start_time"})
