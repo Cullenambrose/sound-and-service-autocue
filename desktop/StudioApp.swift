@@ -6,6 +6,7 @@ struct HarmonizeSettings: Equatable {
     var mode = "safe"
     var direction = "any"
     var maxJump: Double?
+    var aiMiniSets = false
 
     func merging(into policy: [String: Any]) -> [String: Any] {
         var result = policy
@@ -13,6 +14,40 @@ struct HarmonizeSettings: Equatable {
         if mode != "safe" { result["harmonic_mode"] = mode }
         if direction != "any" { result["tempo_direction"] = direction }
         if let maxJump { result["max_bpm_jump"] = maxJump }
+        return result
+    }
+}
+
+struct MiniSetGroup: Codable, Equatable {
+    let label: String
+    let summary: String
+    let trackIds: [String]
+    let handoffToNext: String?
+}
+
+struct MiniSetMetadata: Codable, Equatable {
+    let enabled: Bool
+    let cacheHit: Bool
+    let usedFallback: Bool
+    let status: String
+    let note: String
+    let model: String?
+    let groups: [MiniSetGroup]
+
+    var statusText: String {
+        if usedFallback {
+            return "AI mini-sets unavailable — showing harmonized order" + (note.isEmpty ? "" : " · " + note)
+        }
+        return cacheHit ? "AI mini-sets · cached" : "AI mini-sets · grouped by vibe"
+    }
+
+    func headers(for ids: [String]) -> [String: MiniSetGroup] {
+        guard !usedFallback else { return [:] }
+        var result: [String: MiniSetGroup] = [:]
+        for group in groups {
+            let members = Set(group.trackIds)
+            if let first = ids.first(where: members.contains) { result[first] = group }
+        }
         return result
     }
 }
@@ -406,6 +441,7 @@ struct NativePlanDiagnostics: Codable, Equatable {
 }
 
 struct NativePlanResponse: Codable, Equatable {
+    let miniSets: MiniSetMetadata?
     let feasible: Bool
     let alternatives: [NativePlanAlternative]
     let diagnostics: NativePlanDiagnostics
@@ -1662,8 +1698,9 @@ final class BackendController: NSObject, ObservableObject, WKNavigationDelegate,
                     throw nativeWorkflowError("\(total) matching files exceed the candidate limit of \(limit). Narrow the candidate search before generating; no tracks were silently omitted.")
                 }
                 // /plan is read-only and does not accept dataset_id.
-                let body: [String: Any] = ["rule": rule, "event": eventJSON, "policy": harmonize.merging(into: policyJSON),
+                var body: [String: Any] = ["rule": rule, "event": eventJSON, "policy": harmonize.merging(into: policyJSON),
                                           "playback": ["windows": [], "overlaps": []], "optimize_playback": false]
+                if harmonize.aiMiniSets { body["ai_mini_sets"] = true }
                 let requestData = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
                 let data = try await nativeBytes("api/studio/plan", bodyData: requestData)
                 let response = try Self.decodeNative(NativePlanResponse.self, data)
@@ -2564,6 +2601,9 @@ struct HarmonizeControls: View {
                     if jump <= 0 { Text("Enter a positive BPM jump.").foregroundStyle(.red) }
                 }
             }
+            Toggle("AI Mini-Sets", isOn: $settings.aiMiniSets)
+                .accessibilityIdentifier("planner-ai-mini-sets")
+                .help("Send selected track metadata and event phases to Gemini for vibe grouping. Requests may incur charges.")
             Text("Non-default controls override advanced JSON. Balanced, Safe, Any and an unchecked jump limit use the JSON value when present.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -2802,6 +2842,9 @@ struct PlannerBuilderCard: View {
                 if result.feasible {
                     TextField("Name for the reviewed crate", text: $drafts.plannedCrateName)
                         .textFieldStyle(.roundedBorder).accessibilityIdentifier("planner-crate-name")
+                    if let miniSets = result.response.miniSets {
+                        Text(miniSets.statusText).font(.caption).foregroundStyle(.secondary)
+                    }
                     let index = result.selectedIndex
                     let count = result.response.alternatives.count
                     HStack {
@@ -2813,6 +2856,7 @@ struct PlannerBuilderCard: View {
                         .disabled(count < 2).accessibilityIdentifier("planner-try-another-order")
                     }
                     NativeAlternativeCard(alternative: result.response.alternatives[index], index: index,
+                                          miniSets: result.response.miniSets,
                                           controller: controller, audition: audition, request: result.requestData,
                                           edit: result.edits[index]) { order in
                         clearReview()
@@ -2877,6 +2921,7 @@ struct PlannerBuilderCard: View {
 struct NativeAlternativeCard: View {
     let alternative: NativePlanAlternative
     let index: Int
+    let miniSets: MiniSetMetadata?
     let controller: BackendController
     @ObservedObject var audition: NativeAuditionPlayer
 
@@ -2886,6 +2931,7 @@ struct NativeAlternativeCard: View {
 
     var body: some View {
         let order = edit ?? alternative.order
+        let headers = miniSets?.headers(for: order.tracks.map(\.id)) ?? [:]
         VStack(alignment: .leading, spacing: 10) {
             Text("Alternative \(index + 1) · \(order.tracks.count) tracks")
                 .font(.headline).accessibilityIdentifier("plan-alternative-\(index)")
@@ -2904,6 +2950,12 @@ struct NativeAlternativeCard: View {
                     BridgePicker(controller: controller, request: request, order: order,
                                  position: position - 1, insert: insert)
                         .id(order.tracks.map(\.id))
+                }
+                if let group = headers[track.id] {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.label).font(.subheadline.bold()).foregroundStyle(BoothBrand.teal)
+                        if !group.summary.isEmpty { Text(group.summary).font(.caption).foregroundStyle(.secondary) }
+                    }.padding(.top, 4)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(position + 1). \(track.title) — \(track.artist)").font(.subheadline.weight(.semibold))

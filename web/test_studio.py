@@ -1120,6 +1120,38 @@ class StudioHTTPTests(unittest.TestCase):
         with patch.object(catalog, "file_hash", side_effect=AssertionError("state must not hash music")):
             self.assertEqual(self.call("/api/studio/state")[0], 200)
 
+    def test_mini_sets_over_http_and_proposal(self):
+        body = {"rule": {"limit": 3}, "event": {},
+                "policy": {"target_minutes": 9, "tolerance_minutes": 0, "max_tracks": 3}}
+        endpoint = "/api/studio/plan"
+        with patch.dict(os.environ, {"AUTOCUE_CACHE_DIR": str(self.data)}), \
+                patch("gemini_assist.load_api_key", return_value="fixture"), \
+                patch("gemini_assist.model_name", return_value="fixture"), \
+                patch("gemini_assist.prices", return_value=(2, 12)), \
+                patch("gemini_assist.call_body") as provider:
+            code, original = self.call(endpoint, body)
+            self.assertEqual(code, 200, original)
+            self.assertNotIn("mini_sets", original)
+            self.assertEqual(self.call(endpoint, body | {"ai_mini_sets": False})[1], original)
+            for bad in ({"ai_mini_sets": 1}, {"ai_mini_sets": "true"},
+                        {"vibe_notes": None}, {"vibe_notes": "x" * 501}):
+                self.assertEqual(self.call(endpoint, body | bad)[0], 400)
+            provider.assert_not_called()
+            ids = [track["id"] for track in original["alternatives"][0]["tracks"]]
+            provider.return_value = ({"mini_sets": [
+                {"label": "A", "summary": "Fixture", "track_ids": ids[::2]},
+                {"label": "B", "summary": "Fixture", "track_ids": [ids[1]]}]}, .001)
+            body.update(ai_mini_sets=True, vibe_notes="dance floor")
+            code, grouped = self.call(endpoint, body)
+            self.assertEqual(code, 200, grouped)
+            self.assertEqual(grouped["mini_sets"]["status"], "grouped")
+            self.assertIn("dance floor", provider.call_args.args[0]["contents"][0]["parts"][0]["text"])
+            code, preview = self.call(endpoint + "/propose", body | {
+                "dataset_id": self.session["dataset_id"], "name": "Vibes", "alternative_index": 0})
+            self.assertEqual(code, 200, preview)
+            self.assertEqual(preview["planning"]["alternative"], grouped["alternatives"][0])
+            provider.assert_called_once()
+
     def test_harmonize_plan_over_http(self):
         policy = {"target_minutes": 9, "tolerance_minutes": 0, "max_tracks": 3}
         def plan(**settings):

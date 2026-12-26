@@ -280,12 +280,12 @@ def dispatch(db, endpoint, body, dataset):
                                           body["actual_start_time"], body.get("actual_day_offset", 0))
     if endpoint == "plan/propose":
         studio_service.exact_fields(body, {"rule", "policy", "event", "dataset_id", "name", "alternative_index"},
-                                    {"playback", "optimize_playback", "event_start_time"})
+                                    {"playback", "optimize_playback", "event_start_time", "ai_mini_sets", "vibe_notes"})
         index = body["alternative_index"]
         if type(index) is not int or index < 0:
             raise ValueError("alternative_index must be a nonnegative integer.")
         planned = dispatch(db, "plan", {key: body[key] for key in (
-            "rule", "policy", "event", "playback", "optimize_playback", "event_start_time")
+            "rule", "policy", "event", "playback", "optimize_playback", "event_start_time", "ai_mini_sets", "vibe_notes")
                                        if key in body}, dataset)
         if index >= len(planned["alternatives"]):
             raise catalog.Conflict("The selected alternative is no longer available; generate a new plan.")
@@ -303,7 +303,7 @@ def dispatch(db, endpoint, body, dataset):
         return bridge_suggestions(db, body)
     if endpoint == "plan":
         studio_service.exact_fields(body, {"rule", "policy", "event"},
-                                    {"playback", "optimize_playback", "event_start_time"})
+                                    {"playback", "optimize_playback", "event_start_time", "ai_mini_sets", "vibe_notes"})
         playback = validate_playback(body.get("playback", {"windows": [], "overlaps": []}))
         optimize_playback = body.get("optimize_playback", False)
         if type(optimize_playback) is not bool:
@@ -325,6 +325,7 @@ def dispatch(db, endpoint, body, dataset):
         policy["must_include"] = sorted(set(policy.get("must_include", []) + required))
         planned = plan_set(
             tracks, policy, playback=playback if optimize_playback else None,
+            ai_mini_sets=body.get("ai_mini_sets", False), vibe_notes=body.get("vibe_notes", ""),
             curated_playlist_support=playlist_evidence["support"],
             curated_playlist_next=playlist_evidence["next"],
             play_if_possible_ids=event_evidence["play_if_possible_ids"],

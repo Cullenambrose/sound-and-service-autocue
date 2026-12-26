@@ -55,3 +55,32 @@ final class SetlistHarmonizerTests: XCTestCase {
         XCTAssertEqual((0...2).map { HarmonizedOrder.nextIndex(after: $0, count: 3) }, [1, 2, 0])
     }
 }
+
+extension SetlistHarmonizerTests {
+    func testMiniSetResponseAndEditedHeaders() throws {
+        XCTAssertFalse(HarmonizeSettings().aiMiniSets)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        XCTAssertNil(try decoder.decode(NativePlanResponse.self, from: Data("{}".utf8)).miniSets)
+        let data = Data("""
+        {"mini_sets":{"enabled":true,"cache_hit":true,"used_fallback":false,
+          "status":"cached","note":"Grouped","model":"fixture","groups":[
+          {"label":"Disco","summary":"Warm up","track_ids":["a","b"],"handoff_to_next":"echo_out"},
+          {"label":"House","summary":"Build","track_ids":["c"],"handoff_to_next":null}]}}
+        """.utf8)
+        let meta = try XCTUnwrap(decoder.decode(NativePlanResponse.self, from: data).miniSets)
+        XCTAssertEqual(meta.statusText, "AI mini-sets · cached")
+        let headers = meta.headers(for: ["c", "bridge", "b", "a"])
+        XCTAssertEqual(headers.count, 2)
+        XCTAssertEqual(headers["b"]?.label, "Disco")
+        XCTAssertEqual(headers["b"]?.handoffToNext, "echo_out")
+        XCTAssertEqual(headers["c"]?.summary, "Build")
+    }
+
+    func testMiniSetFallback() {
+        let meta = MiniSetMetadata(enabled: true, cacheHit: false, usedFallback: true,
+                                   status: "fallback_offline", note: "Offline", model: nil, groups: [])
+        XCTAssertEqual(meta.statusText, "AI mini-sets unavailable — showing harmonized order · Offline")
+        XCTAssertTrue(meta.headers(for: ["a"]).isEmpty)
+    }
+}
