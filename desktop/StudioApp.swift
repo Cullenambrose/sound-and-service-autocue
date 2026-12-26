@@ -1,8 +1,83 @@
+import Foundation
+
+// Keep this Foundation section in sync with desktop/StudioApp.swift.
+struct HarmonizeSettings: Equatable {
+    var balance = 0.5
+    var mode = "safe"
+    var direction = "any"
+    var maxJump: Double?
+
+    func merging(into policy: [String: Any]) -> [String: Any] {
+        var result = policy
+        if balance != 0.5 { result["bpm_key_balance"] = balance }
+        if mode != "safe" { result["harmonic_mode"] = mode }
+        if direction != "any" { result["tempo_direction"] = direction }
+        if let maxJump { result["max_bpm_jump"] = maxJump }
+        return result
+    }
+}
+
+struct TransitionBadge: Codable, Equatable {
+    enum Tier: String, Codable { case green, yellow, blue, clash }
+    let fromId: String
+    let toId: String
+    let tier: Tier
+    let camelotMove: String
+    let bpmDelta: Double?
+    let reason: String
+}
+
+struct HarmonizedTrack: Codable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let artist: String
+    let path: String?
+    let durationS: Double?
+}
+
+struct BridgeCandidate: Codable, Equatable {
+    let fileId: String
+    let track: HarmonizedTrack
+    let score: Double
+    let transitions: [TransitionBadge]
+}
+
+struct BridgeResponse: Codable, Equatable {
+    let bridges: [BridgeCandidate]
+}
+
+struct HarmonizedOrder: Equatable {
+    var tracks: [HarmonizedTrack]
+    var transitions: [TransitionBadge]
+
+    static func nextIndex(after index: Int, count: Int) -> Int {
+        count > 1 ? (index + 1) % min(count, 3) : 0
+    }
+
+    // Older plans can lack badges. Identify edges by file ID even in a sparse list.
+    func inserting(_ bridge: BridgeCandidate, after index: Int) -> Self? {
+        guard tracks.indices.contains(index), tracks.indices.contains(index + 1),
+              bridge.fileId == bridge.track.id, !tracks.contains(where: { $0.id == bridge.fileId }),
+              bridge.transitions.count == 2 else { return nil }
+        let a = tracks[index].id, b = tracks[index + 1].id
+        let first = bridge.transitions[0], second = bridge.transitions[1]
+        guard first.fromId == a, first.toId == bridge.fileId,
+              second.fromId == bridge.fileId, second.toId == b else { return nil }
+        var result = self
+        result.tracks.insert(bridge.track, at: index + 1)
+        let edges = transitions + bridge.transitions
+        result.transitions = zip(result.tracks, result.tracks.dropFirst()).compactMap { left, right in
+            edges.first { $0.fromId == left.id && $0.toId == right.id }
+        }
+        return result
+    }
+}
+
+#if !HARMONIZER_ONLY
 import AppKit
 import AVFoundation
 import CryptoKit
 import Darwin
-import Foundation
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
@@ -65,7 +140,14 @@ struct NativePlanAlternative: Codable, Equatable {
     let reasons: [String]
     let trackReasons: [NativePlanReason]
     let phases: [NativePlanPhase]?
+    let transitions: [TransitionBadge]?
     let transitionEvidence: NativeTransitionReport?
+
+    var order: HarmonizedOrder {
+        HarmonizedOrder(tracks: tracks.map {
+            HarmonizedTrack(id: $0.id, title: $0.title, artist: $0.artist, path: $0.path, durationS: $0.durationS)
+        }, transitions: transitions ?? [])
+    }
 }
 
 struct NativeTransitionPair: Codable, Equatable {
@@ -336,6 +418,8 @@ struct PlanResult: Equatable {
     let response: NativePlanResponse
     let requestData: Data
     let responseData: Data
+    var selectedIndex = 0
+    var edits: [Int: HarmonizedOrder] = [:]
     var feasible: Bool { response.feasible }
 }
 
@@ -1037,6 +1121,7 @@ final class WorkspaceDrafts: ObservableObject {
     @Published var eventJSON = "{\"music_lists\":{\"must_play\":[],\"do_not_play\":[],\"client_playlists\":[]}}"
     @Published var policyJSON = "{\"target_minutes\":30,\"tolerance_minutes\":3,\"max_tracks\":20,\"clean_only\":false,\"must_include\":[],\"exclude\":[],\"pinned\":[]}"
     @Published var planMessage = ""
+    @Published var harmonize = HarmonizeSettings()
     @Published var planResult: PlanResult?
     @Published var isPlanning = false
     @Published var query = ""
@@ -1546,7 +1631,19 @@ final class BackendController: NSObject, ObservableObject, WKNavigationDelegate,
         }.resume()
     }
 
-    func generatePlan(event: String, policy: String, query: String, limit: Int,
+    func suggestBridges(request: Data, a: String, b: String, exclude: [String]) async throws -> BridgeResponse {
+        guard let plan = try JSONSerialization.jsonObject(with: request) as? [String: Any] else {
+            throw nativeWorkflowError("Generate a plan before searching for bridges.")
+        }
+        var body = plan.filter { ["rule", "policy", "event"].contains($0.key) }
+        body["track_a_id"] = a
+        body["track_b_id"] = b
+        body["exclude"] = exclude
+        let data = try await nativeBytes("api/studio/bridge", bodyData: JSONSerialization.data(withJSONObject: body))
+        return try Self.decodeNative(BridgeResponse.self, data)
+    }
+
+    func generatePlan(event: String, policy: String, harmonize: HarmonizeSettings, query: String, limit: Int,
                       completion: @escaping (Result<PlanResult, Error>) -> Void) {
         Task {
             do {
@@ -1565,7 +1662,7 @@ final class BackendController: NSObject, ObservableObject, WKNavigationDelegate,
                     throw nativeWorkflowError("\(total) matching files exceed the candidate limit of \(limit). Narrow the candidate search before generating; no tracks were silently omitted.")
                 }
                 // /plan is read-only and does not accept dataset_id.
-                let body: [String: Any] = ["rule": rule, "event": eventJSON, "policy": policyJSON,
+                let body: [String: Any] = ["rule": rule, "event": eventJSON, "policy": harmonize.merging(into: policyJSON),
                                           "playback": ["windows": [], "overlaps": []], "optimize_playback": false]
                 let requestData = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
                 let data = try await nativeBytes("api/studio/plan", bodyData: requestData)
@@ -1918,6 +2015,7 @@ struct BoothBuddyRootView: View {
         drafts.planResult = nil; drafts.planMessage = ""; drafts.isPlanning = false
         drafts.query = ""; drafts.cleanOnly = false; drafts.plannerQuery = ""
         let defaults = WorkspaceDrafts()
+        drafts.harmonize = HarmonizeSettings()
         drafts.eventJSON = defaults.eventJSON; drafts.policyJSON = defaults.policyJSON
         drafts.plannerLimit = defaults.plannerLimit; drafts.plannedCrateName = defaults.plannedCrateName
         selectedSection = "library"; showDetailedWorkspace = false; refreshRevision += 1
@@ -2434,6 +2532,140 @@ struct PlannerOverview: View {
     }
 }
 
+struct HarmonizeControls: View {
+    @Binding var settings: HarmonizeSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Harmonize", systemImage: "slider.horizontal.3").font(.headline)
+            Text("BPM ↔ Key Balance").font(.subheadline.weight(.medium))
+            Slider(value: $settings.balance, in: 0...1, step: 0.01)
+                .accessibilityLabel("BPM to Key Balance").accessibilityIdentifier("planner-bpm-key-balance")
+            HStack { Text("BPM"); Spacer(); Text("Balanced"); Spacer(); Text("Key") }.font(.caption)
+            Picker("Harmonic mode", selection: $settings.mode) {
+                Text("Safe").tag("safe")
+                Text("Bold").tag("bold")
+            }.pickerStyle(.segmented).accessibilityIdentifier("planner-harmonic-mode")
+            Picker("Tempo Direction", selection: $settings.direction) {
+                Text("Any").tag("any")
+                Text("Ascending").tag("ascending")
+                Text("Descending").tag("descending")
+                Text("Phase arc").tag("phase_arc")
+            }.accessibilityIdentifier("planner-tempo-direction")
+            HStack {
+                Toggle("Max BPM Jump", isOn: Binding(get: { settings.maxJump != nil },
+                    set: { settings.maxJump = $0 ? 5 : nil }))
+                    .accessibilityIdentifier("planner-max-bpm-jump-toggle")
+                if let jump = settings.maxJump {
+                    TextField("BPM", value: Binding(get: { settings.maxJump ?? 5 },
+                        set: { settings.maxJump = $0 }), format: .number)
+                        .textFieldStyle(.roundedBorder).frame(width: 80)
+                        .accessibilityIdentifier("planner-max-bpm-jump")
+                    if jump <= 0 { Text("Enter a positive BPM jump.").foregroundStyle(.red) }
+                }
+            }
+            Text("Non-default controls override advanced JSON. Balanced, Safe, Any and an unchecked jump limit use the JSON value when present.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .tint(BoothBrand.teal)
+    }
+}
+
+struct TransitionBadgeView: View {
+    let badge: TransitionBadge
+    private var color: Color {
+        switch badge.tier {
+        case .green: return .green
+        case .yellow: return .yellow
+        case .blue: return .blue
+        case .clash: return .red
+        }
+    }
+    var body: some View {
+        let delta = badge.bpmDelta.map { String(format: "%+g BPM", $0) } ?? "Unknown BPM"
+        HStack(spacing: 5) {
+            Image(systemName: badge.tier == .clash ? "exclamationmark.triangle.fill" : "circle.fill")
+                .foregroundStyle(color)
+            Text("\(badge.tier.rawValue.capitalized) · \(badge.camelotMove) · \(delta)")
+        }
+        .font(.caption.weight(badge.tier == .clash ? .bold : .medium))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(color.opacity(0.16), in: Capsule())
+        .help(badge.reason).accessibilityElement(children: .combine).accessibilityHint(badge.reason)
+    }
+}
+
+struct BridgePicker: View {
+    let controller: BackendController
+    let request: Data
+    let order: HarmonizedOrder
+    let position: Int
+    let insert: (HarmonizedOrder) -> Void
+    @State private var showing = false
+    @State private var candidates: [BridgeCandidate]?
+    @State private var error = ""
+
+    var body: some View {
+        let a = order.tracks[position], b = order.tracks[position + 1]
+        let badge = order.transitions.first { $0.fromId == a.id && $0.toId == b.id }
+        let weak = badge?.tier == .clash || badge?.tier == .yellow
+        HStack {
+            if let badge { TransitionBadgeView(badge: badge).accessibilityIdentifier("planner-badge-\(position)") }
+            Button("Suggest bridge") {
+                error = ""
+                candidates = nil
+                showing = true
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+            .font(.callout.weight(weak ? .bold : .regular))
+            .tint(weak ? BoothBrand.teal : .secondary)
+            .accessibilityIdentifier("planner-suggest-bridge-\(position)")
+            .popover(isPresented: $showing) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("\(a.title) → \(b.title)").font(.headline)
+                    if !error.isEmpty {
+                        Text(error).foregroundStyle(.red)
+                    } else if let candidates {
+                        if candidates.isEmpty { Text("No matching bridge in this search.") }
+                        ForEach(candidates, id: \.fileId) { candidate in
+                            Divider()
+                            HStack {
+                                Text("\(candidate.track.title) — \(candidate.track.artist)").fontWeight(.semibold)
+                                Spacer()
+                                Button("Insert") {
+                                    guard let edited = order.inserting(candidate, after: position) else {
+                                        error = "The bridge does not match this pair. Try again."
+                                        return
+                                    }
+                                    showing = false
+                                    insert(edited)
+                                }
+                                .buttonStyle(.borderedProminent).tint(BoothBrand.buttonFill)
+                                .accessibilityIdentifier("planner-insert-bridge-\(candidate.fileId)")
+                            }
+                            if let path = candidate.track.path { Text(path).font(.caption2).foregroundStyle(.secondary) }
+                            ForEach(candidate.transitions, id: \.fromId) { leg in
+                                HStack {
+                                    Text(leg.fromId == a.id ? "Into bridge" : "Out of bridge").font(.caption)
+                                    TransitionBadgeView(badge: leg)
+                                }
+                            }
+                        }
+                    } else { ProgressView("Searching indexed tracks…") }
+                }
+                .padding().frame(width: 400)
+                .task {
+                    do {
+                        let response = try await controller.suggestBridges(request: request, a: a.id, b: b.id,
+                                                                           exclude: order.tracks.map(\.id))
+                        if !Task.isCancelled { candidates = Array(response.bridges.prefix(3)) }
+                    } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+                }
+            }
+        }
+    }
+}
+
 struct PlannerBuilderCard: View {
     let controller: BackendController
     @EnvironmentObject private var drafts: WorkspaceDrafts
@@ -2504,6 +2736,7 @@ struct PlannerBuilderCard: View {
                 return json["clean_only"] as? Bool ?? false
             }, set: { setPolicy("clean_only", value: $0) }))
             .disabled(!validInputs || isPlanning)
+            HarmonizeControls(settings: $drafts.harmonize).disabled(isPlanning)
             NativeRequestIntakeView(eventJSON: $eventJSON).disabled(isPlanning)
             NativePlanningDetails(eventJSON: $eventJSON, policyJSON: $policyJSON)
                 .disabled(isPlanning)
@@ -2523,13 +2756,13 @@ struct PlannerBuilderCard: View {
             }
             HStack {
                 Button {
-                    let submittedEvent = eventJSON, submittedPolicy = policyJSON
+                    let submittedEvent = eventJSON, submittedPolicy = policyJSON, settings = drafts.harmonize
                     let query = drafts.plannerQuery, limit = drafts.plannerLimit
                     isPlanning = true; planMessage = "Generating constrained alternatives…"
                     planResult = nil; proposal = nil; previewError = ""
-                    controller.generatePlan(event: eventJSON, policy: policyJSON, query: query, limit: limit) { result in
+                    controller.generatePlan(event: eventJSON, policy: policyJSON, harmonize: settings, query: query, limit: limit) { result in
                         isPlanning = false
-                        guard eventJSON == submittedEvent, policyJSON == submittedPolicy,
+                        guard drafts.harmonize == settings, eventJSON == submittedEvent, policyJSON == submittedPolicy,
                               drafts.plannerQuery == query, drafts.plannerLimit == limit else {
                             planMessage = "Draft changed. Generate alternatives for the current inputs."
                             return
@@ -2549,7 +2782,7 @@ struct PlannerBuilderCard: View {
                     Label(isPlanning ? "Generating…" : "Generate alternatives", systemImage: "wand.and.stars")
                 }
                 .buttonStyle(.borderedProminent).tint(BoothBrand.buttonFill).foregroundStyle(.white).accessibilityIdentifier("planner-generate")
-                .disabled(isPlanning || !validInputs)
+                .disabled(isPlanning || !validInputs || (drafts.harmonize.maxJump ?? 1) <= 0)
                 if let openDetailedWorkspace {
                     Button("Open advanced planner", action: openDetailedWorkspace).buttonStyle(.bordered)
                 }
@@ -2569,8 +2802,31 @@ struct PlannerBuilderCard: View {
                 if result.feasible {
                     TextField("Name for the reviewed crate", text: $drafts.plannedCrateName)
                         .textFieldStyle(.roundedBorder).accessibilityIdentifier("planner-crate-name")
-                    ForEach(Array(result.response.alternatives.enumerated()), id: \.offset) { index, alternative in
-                        NativeAlternativeCard(alternative: alternative, index: index, controller: controller, audition: audition)
+                    let index = result.selectedIndex
+                    let count = result.response.alternatives.count
+                    HStack {
+                        Text("Order \(index + 1) of \(count)")
+                        Button("Try Another Order") {
+                            clearReview()
+                            planResult?.selectedIndex = HarmonizedOrder.nextIndex(after: index, count: count)
+                        }
+                        .disabled(count < 2).accessibilityIdentifier("planner-try-another-order")
+                    }
+                    NativeAlternativeCard(alternative: result.response.alternatives[index], index: index,
+                                          controller: controller, audition: audition, request: result.requestData,
+                                          edit: result.edits[index]) { order in
+                        clearReview()
+                        planResult?.edits[index] = order
+                    }
+                    .id(index)
+                    if result.edits[index] != nil {
+                        Text("Bridge edits are draft only. Timing, pins and phase constraints need a new plan before approval.")
+                            .font(.caption).foregroundStyle(.orange)
+                        Button("Restore generated order") {
+                            clearReview()
+                            planResult?.edits[index] = nil
+                        }.accessibilityIdentifier("planner-restore-order")
+                    } else {
                         Button("Preview alternative \(index + 1) for approval") {
                             let name = drafts.plannedCrateName
                             previewBusy = true; proposal = nil; previewError = ""
@@ -2599,6 +2855,7 @@ struct PlannerBuilderCard: View {
             NativeSavedPlansView(controller: controller)
         }
         .onChange(of: eventJSON) { _ in invalidate() }
+        .onChange(of: drafts.harmonize) { _ in invalidate() }
         .onChange(of: policyJSON) { _ in invalidate() }
         .onChange(of: drafts.plannerQuery) { _ in invalidate() }
         .onChange(of: drafts.plannerLimit) { _ in invalidate() }
@@ -2606,6 +2863,12 @@ struct PlannerBuilderCard: View {
         .onDisappear { audition.stop() }
         .padding(18)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func clearReview() {
+        audition.stop()
+        proposal = nil
+        previewError = ""
     }
 
     private func invalidate() { audition.stop(); planResult = nil; planMessage = ""; proposal = nil; previewError = "" }
@@ -2617,21 +2880,35 @@ struct NativeAlternativeCard: View {
     let controller: BackendController
     @ObservedObject var audition: NativeAuditionPlayer
 
+    let request: Data
+    let edit: HarmonizedOrder?
+    let insert: (HarmonizedOrder) -> Void
+
     var body: some View {
+        let order = edit ?? alternative.order
         VStack(alignment: .leading, spacing: 10) {
-            Text("Alternative \(index + 1) · \(alternative.tracks.count) tracks · \(nativeDuration(alternative.durationS))")
+            Text("Alternative \(index + 1) · \(order.tracks.count) tracks")
                 .font(.headline).accessibilityIdentifier("plan-alternative-\(index)")
-            Text(String(format: "Target delta %+.1f seconds · score %.2f", alternative.deltaS, alternative.score))
-                .font(.caption).foregroundStyle(.secondary)
-            ForEach(Array((alternative.phases ?? []).enumerated()), id: \.offset) { _, phase in
-                Text("\(phase.label): positions \(phase.startPosition + 1)–\(phase.endPosition), \(nativeDuration(phase.durationS))")
-                    .font(.caption.weight(.medium))
+            if edit == nil {
+                Text("\(nativeDuration(alternative.durationS)) · " + String(format: "Target delta %+.1f seconds · score %.2f", alternative.deltaS, alternative.score))
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(Array((alternative.phases ?? []).enumerated()), id: \.offset) { _, phase in
+                    Text("\(phase.label): positions \(phase.startPosition + 1)–\(phase.endPosition), \(nativeDuration(phase.durationS))")
+                        .font(.caption.weight(.medium))
+                }
+            } else if order.tracks.allSatisfy({ $0.durationS != nil }) {
+                Text("Edited duration · " + nativeDuration(order.tracks.compactMap(\.durationS).reduce(0, +)))
             }
-            ForEach(Array(alternative.tracks.enumerated()), id: \.offset) { position, track in
+            ForEach(Array(order.tracks.enumerated()), id: \.element.id) { position, track in
+                if position > 0 {
+                    BridgePicker(controller: controller, request: request, order: order,
+                                 position: position - 1, insert: insert)
+                        .id(order.tracks.map(\.id))
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(position + 1). \(track.title) — \(track.artist)").font(.subheadline.weight(.semibold))
-                    Text(track.path).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled).help(track.path)
-                    ForEach(alternative.trackReasons.first(where: { $0.fileId == track.id })?.reasons ?? [], id: \.self) { reason in
+                    if let path = track.path { Text(path).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled).help(path) }
+                    ForEach((edit == nil ? alternative.trackReasons : []).first(where: { $0.fileId == track.id })?.reasons ?? [], id: \.self) { reason in
                         Text(reason).font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -2639,7 +2916,9 @@ struct NativeAlternativeCard: View {
             }
             Text("Full-file duration evidence only. This is not a measured performance or a certified transition.")
                 .font(.caption).foregroundStyle(.secondary)
-            NativeTransitionReview(alternative: alternative, index: index, controller: controller, audition: audition)
+            if edit == nil {
+                NativeTransitionReview(alternative: alternative, index: index, controller: controller, audition: audition)
+            }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
@@ -5535,3 +5814,5 @@ struct NativeSupportView: View {
         .padding(16).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
     }
 }
+
+#endif

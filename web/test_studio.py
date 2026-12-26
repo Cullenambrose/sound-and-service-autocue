@@ -1120,6 +1120,68 @@ class StudioHTTPTests(unittest.TestCase):
         with patch.object(catalog, "file_hash", side_effect=AssertionError("state must not hash music")):
             self.assertEqual(self.call("/api/studio/state")[0], 200)
 
+    def test_harmonize_plan_over_http(self):
+        policy = {"target_minutes": 9, "tolerance_minutes": 0, "max_tracks": 3}
+        def plan(**settings):
+            return self.call("/api/studio/plan", {"rule": {"limit": 3}, "event": {},
+                                                  "policy": policy | settings})
+        code, original = plan()
+        self.assertEqual(code, 200, original)
+        defaults = plan(bpm_key_balance=.5, harmonic_mode="safe", tempo_direction="any")[1]
+        self.assertEqual(original["alternatives"], defaults["alternatives"])
+        code, changed = plan(bpm_key_balance=1, harmonic_mode="bold", tempo_direction="ascending",
+                             max_bpm_jump=1)
+        self.assertEqual(code, 200, changed)
+        self.assertTrue(changed["feasible"])
+        for alt in changed["alternatives"]:
+            self.assertEqual(len(alt["transitions"]), 2)
+            for left, right, badge in zip(alt["tracks"], alt["tracks"][1:], alt["transitions"]):
+                self.assertEqual((badge["from_id"], badge["to_id"]), (left["id"], right["id"]))
+                self.assertEqual(badge["tier"], "clash")
+                self.assertIn("Over BPM cap", badge["reason"])
+                self.assertEqual(badge["camelot_move"], "same")
+                self.assertGreater(abs(badge["bpm_delta"]), 1)
+        self.assertNotEqual(original["alternatives"][0]["score"], changed["alternatives"][0]["score"])
+        for field, value in (("bpm_key_balance", 2), ("harmonic_mode", []),
+                             ("tempo_direction", "up"), ("max_bpm_jump", False)):
+            code, result = plan(**{field: value})
+            self.assertEqual(code, 400, result)
+            self.assertTrue(result["error"])
+
+    def test_bridge_over_http(self):
+        tracks = self.call("/api/studio/search", {"rule": {}})[1]["tracks"]
+        a, b, *others = [track["id"] for track in tracks]
+        body = {"track_a_id": a, "track_b_id": b}
+        def bridge(**options):
+            code, result = self.call("/api/studio/bridge", body | options)
+            self.assertEqual(code, 200, result)
+            return result["bridges"]
+        candidates = bridge()
+        self.assertEqual(len(candidates), 3)
+        self.assertEqual(bridge(limit=1), candidates[:1])
+        for item in candidates:
+            key = item["file_id"]
+            self.assertEqual(item["track"]["id"], key)
+            self.assertTrue(item["track"]["path"])
+            self.assertIsInstance(item["score"], (float, int))
+            self.assertEqual([(leg["from_id"], leg["to_id"]) for leg in item["transitions"]],
+                             [(a, key), (key, b)])
+            for leg in item["transitions"]:
+                self.assertTrue({"tier", "camelot_move", "bpm_delta", "reason"} <= leg.keys())
+        self.assertEqual(bridge(exclude=others), [])
+        self.assertEqual(bridge(rule={"scope_ids": others[:2]}, policy={"exclude": others[:1]},
+                                exclude=others[1:2]), [])
+        self.assertEqual(bridge(rule={"scope_ids": [others[1]]}, policy={"clean_only": True}), [])
+        self.assertEqual(bridge(event={"music_lists": {"do_not_play": [
+            {"title": tracks[2]["title"], "artist": tracks[2]["artist"]}]}}, exclude=others[1:]), [])
+        for invalid in ({}, {"track_a_id": a}, *(body | edit for edit in (
+                {"track_a_id": b}, {"track_b_id": "unknown"}, {"track_a_id": 1}, {"track_b_id": ""},
+                {"rule": []}, {"exclude": [1]}, {"exclude": "bad"}, {"policy": None},
+                {"policy": {"max_bpm_jump": 0}}, {"limit": True}, {"limit": 4}, {"limit": 0}))):
+            code, result = self.call("/api/studio/bridge", invalid)
+            self.assertEqual(code, 400, result)
+            self.assertTrue(result["error"])
+
     def test_phase_schedule_validation_plan_save_and_historical_evidence_over_http(self):
         body = {"rule": {"clean_only": True, "limit": 4}, "event": {}, "event_start_time": "18:30",
                 "policy": {
