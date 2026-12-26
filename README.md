@@ -516,7 +516,8 @@ Check status **without a network request**:
 The current supported request/pricing profile is `gemini-3.1-pro-preview`: standard input
 $2/million and output (including thinking) $12/million for these bounded short prompts.
 Pricing was checked against [Google's model-specific pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-pro-preview)
-on October 21, 2026; verification expires December 1, 2026. Unknown models or expired pricing
+on October 21, 2026, and re-checked on December 26, 2026 (unchanged at $2 input / $12 output
+per million for prompts <= 200k tokens); verification expires March 1, 2027. Unknown models or expired pricing
 disable requests rather than silently assuming the same prices. This is not a claim that this
 preview model remains available to every account.
 
