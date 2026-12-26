@@ -8,7 +8,8 @@ safeguards remain downstream; this package calls neither crate nor tag writers.
 """
 from .engine import PreparedLibrary, rank_next_song, rank_prep_crate
 from .inputs import context_from_event, song_identity
-from .scoring import GENRES, SetlistSettings
+from .scoring import GENRES, SetlistSettings, transition_match
+from .transitions import solve_bridge
 from .types import (
     CapacityOverflow,
     DoNotPlayDiagnostic,
@@ -46,4 +47,6 @@ __all__ = [
     "rank_next_song",
     "rank_prep_crate",
     "song_identity",
+    "solve_bridge",
+    "transition_match",
 ]

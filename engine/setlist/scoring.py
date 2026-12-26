@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 import re
+import sys
 from typing import Any, Mapping, Optional, Tuple
 
 from .phase import PhaseState
@@ -22,6 +23,9 @@ _MINOR_CAMELOT = {
     "bm": "7A", "f#m": "8A", "gbm": "8A", "c#m": "9A", "dbm": "9A",
     "g#m": "10A", "abm": "10A", "d#m": "11A", "ebm": "11A", "a#m": "12A", "bbm": "12A",
 }
+
+
+HARMONIZE_FIELDS = {"bpm_key_balance", "harmonic_mode", "tempo_direction", "max_bpm_jump"}
 
 
 @dataclass(frozen=True)
@@ -47,7 +51,28 @@ class SetlistSettings:
     bpm_window: float = 0.08
     half_double_time: bool = False
 
+    bpm_key_balance: float = 0.5
+    harmonic_mode: str = "safe"
+    tempo_direction: str = "any"
+    max_bpm_jump: Optional[float] = None
+
+    @classmethod
+    def from_policy(cls, policy):
+        if "max_bpm_jump" in policy and policy["max_bpm_jump"] is None:
+            raise ValueError("max_bpm_jump must be positive when supplied")
+        return cls(**{key: policy[key] for key in HARMONIZE_FIELDS if key in policy})
+
     def __post_init__(self):
+        balance = self.bpm_key_balance
+        if type(balance) not in (int, float) or not 0 <= balance <= 1:
+            raise ValueError("bpm_key_balance must be a number in 0..1")
+        cap = self.max_bpm_jump
+        if cap is not None and (type(cap) not in (int, float) or not 0 < cap <= sys.float_info.max):
+            raise ValueError("max_bpm_jump must be positive and finite")
+        if self.harmonic_mode not in ("safe", "bold"):
+            raise ValueError("harmonic_mode must be safe or bold")
+        if self.tempo_direction not in ("any", "ascending", "descending", "phase_arc"):
+            raise ValueError("invalid tempo_direction")
         if not math.isfinite(self.bpm_window) or self.bpm_window <= 0:
             raise ValueError("bpm_window must be a positive fraction.")
         for name in (
@@ -125,19 +150,91 @@ def _bpm_fit(candidate: Mapping[str, Any], playing: Mapping[str, Any], settings:
     return best if best is not None else 0.0
 
 
-def _camelot_fit(candidate: Mapping[str, Any], playing: Mapping[str, Any]) -> Optional[float]:
-    candidate_key, playing_key = camelot_key(candidate), camelot_key(playing)
-    if candidate_key is None or playing_key is None:
+_KEY_FITS = {"same": 1.0, "relative": 0.8, "+1": 0.7, "-1": 0.7,
+             "+2 energy boost": 0.6, "diagonal": 0.5, "clash": 0.0, "unknown": None}
+
+
+def _camelot_move(outgoing, incoming, mode):
+    """Only forward +2 earns the bold boost, including across 12 -> 1."""
+    if not outgoing or not incoming:
+        return "unknown"
+    step = (int(incoming[:-1]) - int(outgoing[:-1])) % 12
+    same_letter = outgoing[-1] == incoming[-1]
+    if step == 0:
+        return "same" if same_letter else "relative"
+    if step in (1, 11):
+        if same_letter:
+            return "+1" if step == 1 else "-1"
+        if mode == "bold":
+            return "diagonal"
+    if mode == "bold" and same_letter and step == 2:
+        return "+2 energy boost"
+    return "clash"
+
+
+def _camelot_fit(candidate, playing, harmonic_mode="safe"):
+    return _KEY_FITS[_camelot_move(camelot_key(playing), camelot_key(candidate), harmonic_mode)]
+
+
+def _bpm_delta(outgoing, incoming):
+    """Measure in incoming BPM, comparing the same outgoing tempos as _bpm_fit."""
+    start, end = _bpm(outgoing), _bpm(incoming)
+    if start is None or end is None:
         return None
-    candidate_number, candidate_mode = int(candidate_key[:-1]), candidate_key[-1]
-    playing_number, playing_mode = int(playing_key[:-1]), playing_key[-1]
-    if candidate_key == playing_key:
-        return 1.0
-    if candidate_number == playing_number and candidate_mode != playing_mode:
-        return 0.8
-    if candidate_mode == playing_mode and (candidate_number - playing_number) % 12 in (1, 11):
-        return 0.7
-    return 0.0
+    return min(end - start, end - start / 2, end - start * 2, key=abs)
+
+
+def _tempo_fit(delta, direction, stage):
+    if direction == "phase_arc":
+        stage = (stage or "").strip().casefold().replace("-", "_").replace(" ", "_")
+        direction = {"warm_up": "ascending", "build": "ascending", "peak": "steady",
+                     "last_dance": "descending"}.get(stage, "any")
+    if direction == "any" or delta is None:
+        return None
+    if direction == "steady":
+        return 1 if delta == 0 else -1
+    if delta == 0:
+        return 0
+    return 1 if (delta > 0) == (direction == "ascending") else -1
+
+
+def _over_cap(delta, settings):
+    return (delta is not None and settings.max_bpm_jump is not None
+            and abs(delta) > settings.max_bpm_jump)
+
+
+def transition_match(track_a, track_b, policy_or_settings=None, *, energy_stage=None):
+    """Explain one directed transition. Small changes are at most three BPM."""
+    settings = policy_or_settings
+    if not isinstance(settings, SetlistSettings):
+        policy = {} if settings is None else settings
+        if not isinstance(policy, Mapping):
+            raise ValueError("expected a policy or SetlistSettings")
+        settings = SetlistSettings.from_policy(policy)
+        energy_stage = energy_stage or policy.get("energy_stage") or policy.get("phase")
+    left, right = camelot_key(track_a), camelot_key(track_b)
+    move = _camelot_move(left, right, settings.harmonic_mode)
+    delta = _bpm_delta(track_a, track_b)
+    parts = [f"{left or '?'} -> {right or '?'} ({move})",
+             "Unknown BPM" if delta is None else f"{delta:+g} BPM"]
+    over_cap = _over_cap(delta, settings)
+    against_direction = _tempo_fit(delta, settings.tempo_direction, energy_stage) == -1
+    if over_cap:
+        parts.append("Over BPM cap")
+    if against_direction:
+        parts.append("Against tempo direction")
+    if move == "clash" or over_cap or against_direction:
+        tier = "clash"
+    elif move in ("diagonal", "+2 energy boost"):
+        tier = "blue"
+    elif move in ("same", "relative") and delta is not None and abs(delta) <= 3:
+        tier = "green"
+    else:
+        tier = "yellow"
+    start, end = _energy(track_a), _energy(track_b)
+    if start is not None and end is not None and start != end:
+        parts.append("Energy lift" if end > start else "Energy dip")
+    return {"tier": tier, "camelot_move": move, "bpm_delta": delta, "reason": " · ".join(parts)}
 
 
 def _energy_fit(candidate: Mapping[str, Any], playing: Optional[Mapping[str, Any]],
@@ -214,6 +311,7 @@ def score_candidate_with_terms(
     guest_requested: bool,
     floor_filler: bool,
     explain_song_cue: bool = True,
+    tempo_stage: Optional[str] = None,
 ):
     """Score one eligible track and return its applied numeric terms and evidence."""
     score = 0.0
@@ -283,15 +381,30 @@ def score_candidate_with_terms(
 
         bpm_fit = _bpm_fit(track, now_playing, settings)
         if bpm_fit is not None:
-            add_term("bpm", "BPM transition fit", settings.bpm_weight, bpm_fit,
+            add_term("bpm", "BPM transition fit",
+                     settings.bpm_weight * (2 * (1 - settings.bpm_key_balance)), bpm_fit,
                      {"candidate_bpm": _bpm(track), "playing_bpm": _bpm(now_playing),
                       "window_fraction": settings.bpm_window})
             reasons.append("BPM fits preferred transition window" if bpm_fit else
                            "BPM outside preferred window; still eligible")
 
-        key_fit = _camelot_fit(track, now_playing)
+        if settings.tempo_direction != "any" or settings.max_bpm_jump is not None:
+            delta = _bpm_delta(now_playing, track)
+            stage = tempo_stage or phase.energy_stage or context.energy_stage
+            direction_fit = _tempo_fit(delta, settings.tempo_direction, stage)
+            if direction_fit is not None:
+                add_term("tempo_direction", "Tempo direction", 4, direction_fit,
+                         {"bpm_delta": delta, "direction": settings.tempo_direction,
+                          "energy_stage": stage})
+            if _over_cap(delta, settings):
+                add_term("max_bpm_jump", "Over BPM cap", 12, -1,
+                         {"bpm_delta": delta, "max_bpm_jump": settings.max_bpm_jump})
+                reasons.append("BPM jump exceeds preferred maximum")
+
+        key_fit = _camelot_fit(track, now_playing, settings.harmonic_mode)
         if key_fit is not None:
-            add_term("camelot_key", "Camelot key compatibility", settings.camelot_weight, key_fit,
+            add_term("camelot_key", "Camelot key compatibility",
+                     settings.camelot_weight * (2 * settings.bpm_key_balance), key_fit,
                      {"candidate_key": camelot_key(track), "playing_key": camelot_key(now_playing)})
             reasons.append("Camelot-compatible key" if key_fit else "No close Camelot key match")
 

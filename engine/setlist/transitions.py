@@ -1,10 +1,16 @@
 """Explicit play-window arithmetic and evidence cards, never a mix-safety verdict."""
+from collections.abc import Mapping
 from fractions import Fraction
+from heapq import nsmallest
 import math
 import re
 from decimal import Decimal, localcontext
 
-from .scoring import camelot_key
+from .inputs import song_identity
+from .phase import ENERGY_TARGETS, PhaseState
+from .planning import MAX_TRACKS, PHASES, _clean_ban, _file_id, validate_policy
+from .scoring import SetlistSettings, camelot_key, score_candidate_with_terms, transition_match
+from .types import SetlistContext
 
 
 _CLOCK_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$")
@@ -338,3 +344,109 @@ def transition_report(tracks, playback=None):
         "note": "Explicit reviewed-window arithmetic only. Not a musical, grid, vocal, phrase or live-playback certification. "
                 "Full-track planner constraints are unchanged; this estimate does not certify their target as mixed elapsed time.",
     }
+
+
+def _bridge_identity(track):
+    if (not isinstance(track, Mapping) or not _file_id(track.get("id"))
+            or not isinstance(track.get("artist"), str) or not track["artist"].strip()
+            or (track.get("version") is not None and not isinstance(track["version"], str))):
+        raise ValueError("bridge tracks need a valid id, artist and optional string version")
+    identity = song_identity(track.get("title"), track["artist"])
+    if not identity or not identity.title:
+        raise ValueError("bridge tracks need a nonblank song title")
+    return identity
+
+
+def _bridge_policy(policy):
+    """Accept partial planner policies plus an optional active phase or stage."""
+    if policy is not None and not isinstance(policy, dict):
+        raise ValueError("policy must be a dict or None")
+    rules = {"target_minutes": 1, "tolerance_minutes": 0, "max_tracks": MAX_TRACKS,
+             **(policy or {})}
+    name = rules.pop("phase", None)
+    stage = rules.pop("energy_stage", None)
+    rules = validate_policy(rules)
+    phases = rules.get("phases", [])
+    if len(phases) == 1 and name is None:
+        phase = phases[0]
+        name = phase["phase"]
+        rules["clean_only"] |= phase["clean_only"]
+        if "energy_target" in phase:
+            rules["energy_target"] = phase["energy_target"]
+        label = phase["label"].casefold().replace(" ", "_").replace("-", "_")
+        if label in ENERGY_TARGETS or label == "build":
+            stage = stage or label
+    if not isinstance(name, (str, type(None))) or not isinstance(stage, (str, type(None))):
+        raise ValueError("phase and energy_stage must be strings")
+    if name in ENERGY_TARGETS or name == "build":
+        stage, name = name, "open_dancing"
+    if name is not None and name not in PHASES:
+        raise ValueError("unsupported phase")
+    if stage is not None and stage not in ENERGY_TARGETS and stage != "build":
+        raise ValueError("unsupported energy_stage")
+    # Untimed event phases have no planner stage. Use gentle defaults for bridges only.
+    targets = {"ceremony": .3, "cocktail": .4, "dinner": .35, "first_dance": .5,
+               "open_dancing": .7, "build": .6, **ENERGY_TARGETS}
+    target = rules.get("energy_target", targets.get(stage or name))
+    return rules, PhaseState(name or "generic", stage, target, ())
+
+
+def solve_bridge(track_a, track_b, library, policy=None, limit=3):
+    """Rank single-file bridges with some positive BPM or key fit on each leg.
+
+    The jump cap and direction affect points only. Results contain file_id,
+    track, score and two ordered transitions. No duration or path is required.
+    """
+    if type(limit) is not int or limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    rules, phase = _bridge_policy(policy)
+    settings = SetlistSettings.from_policy(rules)
+    context = SetlistContext()
+    source, destination = _bridge_identity(track_a), _bridge_identity(track_b)
+    excluded = set(rules["exclude"]) | {track_a["id"], track_b["id"]}
+    if isinstance(library, (str, bytes, Mapping)):
+        raise ValueError("library must be an iterable of tracks")
+    try:
+        records = iter(library)
+    except TypeError as exc:
+        raise ValueError("library must be an iterable of tracks") from exc
+
+    def leg(previous, playing_identity, track, identity):
+        score, _, terms = score_candidate_with_terms(
+            identity, track, context, phase, settings, now_playing=previous,
+            playing_identity=playing_identity, must_play=False, play_if_possible=False,
+            relevant_song_cue=False, guest_requested=False, floor_filler=False)
+        if any(term["factor"] in ("bpm", "camelot_key") and term["points"] > 0
+               for term in terms):
+            return score
+        return None
+
+    def candidates():
+        seen = set()
+        for track in records:
+            identity = _bridge_identity(track)
+            file_id = track["id"]
+            if file_id in excluded or identity in (source, destination):
+                continue
+            if file_id in seen:
+                raise ValueError("bridge file IDs must be unique")
+            seen.add(file_id)
+            if rules["clean_only"] and _clean_ban(track):
+                continue
+            incoming = leg(track_a, source, track, identity)
+            if incoming is None:
+                continue
+            outgoing = leg(track, identity, track_b, destination)
+            if outgoing is not None:
+                yield {"track": dict(track), "file_id": file_id, "score": incoming + outgoing}
+
+    best = nsmallest(limit, candidates(), key=lambda item: (
+        -item["score"], isinstance(item["file_id"], str), item["file_id"]))
+    for item in best:
+        bridge = item["track"]
+        item["transitions"] = [
+            {"from_id": left["id"], "to_id": right["id"],
+             **transition_match(left, right, settings, energy_stage=phase.energy_stage)}
+            for left, right in ((track_a, bridge), (bridge, track_b))
+        ]
+    return best

@@ -1,4 +1,5 @@
 """Pure, bounded whole-set planning over caller-supplied exact file records."""
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from library.matcher import MatchConfig, extract_version_tags, rank_candidates
 
 from .inputs import song_identity
 from .phase import select_phase
-from .scoring import SetlistSettings, score_candidate_with_terms
+from .scoring import HARMONIZE_FIELDS, SetlistSettings, score_candidate_with_terms, transition_match
 from .types import SetlistContext
 
 
@@ -55,12 +56,13 @@ def validate_policy(policy):
     allowed = {
         "target_minutes", "tolerance_minutes", "max_tracks", "bpm_min", "bpm_max",
         "clean_only", "must_include", "exclude", "pinned", "energy_target", "phases", "use_feedback",
-    }
+    } | HARMONIZE_FIELDS
     if not isinstance(policy, dict) or set(policy) - allowed:
         raise ValueError("policy must be a dict containing only supported fields")
     for field in ("target_minutes", "tolerance_minutes", "max_tracks"):
         if field not in policy:
             raise ValueError(f"{field} is required")
+    SetlistSettings.from_policy(policy)
     result = dict(policy)
     for field, minimum, maximum in (
         ("target_minutes", 0, MAX_TARGET_MINUTES),
@@ -148,13 +150,16 @@ def _banned(track, policy):
             return "unknown_bpm"
         if bpm < policy.get("bpm_min", 0) or bpm > policy.get("bpm_max", math.inf):
             return "bpm_out_of_bounds"
-    if policy["clean_only"]:
-        versions = [extract_version_tags(track[field] or "")[1]
-                    for field in ("title", "version")]
-        if any(version.is_dirty for version in versions):
-            return "dirty"
-        if not any(version.is_clean for version in versions):
-            return "clean_unconfirmed"
+    return _clean_ban(track) if policy["clean_only"] else None
+
+
+def _clean_ban(track):
+    versions = [extract_version_tags(track.get(field) or "")[1]
+                for field in ("title", "version")]
+    if any(version.is_dirty for version in versions):
+        return "dirty"
+    if not any(version.is_clean for version in versions):
+        return "clean_unconfirmed"
     return None
 
 
@@ -363,13 +368,13 @@ def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
                 )
                 for phase in phases]
     scoring_phases = [select_phase(context) for context in contexts]
-    settings = SetlistSettings()
+    settings = SetlistSettings.from_policy(policy)
 
     def score(record, previous, phase_index=0):
         points, reasons, terms = score_candidate_with_terms(
             song_identity(record["title"], record["artist"]), record, contexts[phase_index],
             scoring_phases[phase_index], settings,
-            now_playing=previous,
+            now_playing=previous, tempo_stage=phases[phase_index]["label"],
             playing_identity=(song_identity(previous["title"], previous["artist"])
                               if previous is not None else None),
             must_play=False, play_if_possible=record["id"] in preferred_ids, relevant_song_cue=False,
@@ -600,6 +605,12 @@ def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
                  "All hard constraints satisfied; duration uses full file lengths."),
                 "Ordered by duration fit, then shared transition, energy, explicit DJ-feedback "
                 "and imported DJ-curated CSV playlist evidence score."],
+            "transitions": [
+                {"from_id": left["id"], "to_id": right["id"],
+                 **transition_match(left, right, settings,
+                                    energy_stage=phases[bisect_right(state.phase_ends, pos)]["label"])}
+                for pos, (left, right) in enumerate(zip(chosen, chosen[1:]), start=1)
+            ],
             "track_reasons": [
                 {"file_id": record["id"], "reasons": list(reasons)}
                 for record, reasons in zip(chosen, state.reasons)
