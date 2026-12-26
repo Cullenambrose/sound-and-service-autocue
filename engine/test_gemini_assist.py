@@ -201,5 +201,44 @@ class SpendingTests(unittest.TestCase):
         self.assertIn("responseSchema", body["generationConfig"])
 
 
+
+class PricingValidityTests(unittest.TestCase):
+    """The pricing-expiry guard must not depend on the wall clock in unrelated tests,
+    and it must still disable requests once verification has expired."""
+
+    def setUp(self):
+        self.environment = patch.dict(os.environ, {"GEM_MODEL": "gemini-3.1-pro-preview"}, clear=True)
+        self.environment.start()
+        self.directory = tempfile.TemporaryDirectory()
+        self.location = patch.object(config, "ROOT", Path(self.directory.name))
+        self.location.start()
+
+    def tearDown(self):
+        self.location.stop()
+        self.directory.cleanup()
+        self.environment.stop()
+
+    def on(self, day):
+        class FixedDate(assist.datetime.date):
+            @classmethod
+            def today(cls):
+                return cls(*day)
+        return patch.object(assist.datetime, "date", FixedDate)
+
+    def test_verified_window_covers_the_recheck_and_returns_verified_prices(self):
+        self.assertGreater(assist.PRICING_VALID_UNTIL, assist.datetime.date(2026, 12, 26))
+        with self.on((2026, 12, 26)):
+            self.assertEqual(assist.prices(), (2.0, 12.0))
+        with self.on((2027, 2, 28)):
+            self.assertEqual(assist.prices(), (2.0, 12.0))
+
+    def test_expired_pricing_disables_requests_on_and_after_the_valid_until_date(self):
+        until = assist.PRICING_VALID_UNTIL
+        for day in (until, until + assist.datetime.timedelta(days=1)):
+            with self.subTest(day=day), self.on((day.year, day.month, day.day)):
+                with self.assertRaisesRegex(ValueError, "expired"):
+                    assist.prices()
+
+
 if __name__ == "__main__":
     unittest.main()
