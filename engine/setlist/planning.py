@@ -2,7 +2,7 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 import json
 import math
@@ -11,7 +11,7 @@ from library.matcher import MatchConfig, extract_version_tags, rank_candidates
 
 from .inputs import song_identity
 from .phase import select_phase
-from .scoring import HARMONIZE_FIELDS, SetlistSettings, score_candidate_with_terms, transition_match
+from .scoring import _energy, HARMONIZE_FIELDS, SetlistSettings, score_candidate_with_terms, transition_match
 from .types import SetlistContext
 
 
@@ -209,8 +209,99 @@ class _State:
     score_terms: tuple = ()
 
 
+def _ordered_blocks(primary, groups, policy):
+    """Intersect clusters with fixed phase memberships, then follow the local energy arc."""
+    tracks = {row["id"]: row for row in primary["tracks"]}
+    pins = {pin["position"]: pin["file_id"] for pin in policy["pinned"]}
+    blocks = []
+    start = 0
+    for phase in primary.get("phases", [{"file_ids": list(tracks), "label": "Set"}]):
+        members = set(phase["file_ids"])
+        descending = phase["label"].lower().replace(" ", "_") == "last_dance"
+        pending = []
+        for group in groups:
+            ids = sorted(members.intersection(group["track_ids"]), key=_id_key)
+            if not ids:
+                continue
+            energies = [_energy(tracks[key]) for key in ids]
+            known = [energy for energy in energies if energy is not None]
+            level = sum(known) / len(known) if known else 0.5
+            pending.append(((-level if descending else level, _id_key(ids[0])),
+                            dict(group, track_ids=ids)))
+        pending.sort(key=lambda pair: pair[0])
+        while pending:
+            for index, (_, group) in enumerate(pending):
+                ids = group["track_ids"]
+                end = start + len(ids)
+                if all((start <= pos < end) == (key in ids) for pos, key in pins.items()):
+                    blocks.append(group)
+                    pending.pop(index)
+                    start = end
+                    break
+            else:
+                return []
+    return blocks
+
+
 def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
-             curated_playlist_next=None, play_if_possible_ids=()):
+             curated_playlist_next=None, play_if_possible_ids=(), ai_mini_sets=False,
+             vibe_notes="", caller=None, cache_dir=None, spend_cap=None):
+    """Freeze the primary selection and phase membership before optional clustering.
+
+    A second bounded beam harmonizes each block independently, retaining the normal
+    feasibility checks, including reviewed overlaps. Any failure keeps the original plan.
+    """
+    if type(ai_mini_sets) is not bool:
+        raise ValueError("ai_mini_sets must be boolean")
+    if not isinstance(vibe_notes, str) or len(vibe_notes) > 500:
+        raise ValueError("vibe_notes must be text of at most 500 characters")
+    options = dict(playback=playback, curated_playlist_support=curated_playlist_support,
+                   curated_playlist_next=curated_playlist_next,
+                   play_if_possible_ids=tuple(play_if_possible_ids) if ai_mini_sets else play_if_possible_ids)
+    baseline = _plan_set(tracks, policy, **options)
+    if not ai_mini_sets:
+        return baseline
+
+    from .mini_sets import cluster, fallback
+    if not baseline["feasible"]:
+        return baseline | {"mini_sets": fallback("constraints", "No feasible selection to group.")}
+    primary = baseline["alternatives"][0]
+    chosen = primary["tracks"]
+    rules = validate_policy(policy)
+    try:
+        meta = cluster(chosen, rules, vibe_notes, caller=caller, cache_dir=cache_dir, spend_cap=spend_cap)
+        if meta["used_fallback"]:
+            return baseline | {"mini_sets": meta}
+        blocks = _ordered_blocks(primary, meta["groups"], rules)
+        if blocks:
+            rules.update(max_tracks=len(chosen), must_include=[row["id"] for row in chosen])
+            ends = [phase["end_position"] for phase in primary.get("phases", [])]
+            preferred = set(options["play_if_possible_ids"])
+            options["play_if_possible_ids"] = preferred.intersection(rules["must_include"])
+            grouped = _plan_set(chosen, rules, blocks=blocks, fixed_ends=ends, **options)
+            if grouped["feasible"]:
+                first = grouped["alternatives"][0]
+                offset = 0
+                for block in blocks:
+                    end = offset + len(block["track_ids"])
+                    block["track_ids"] = [track["id"] for track in first["tracks"][offset:end]]
+                    handoff = None
+                    if end < len(chosen):
+                        pivot = first["transitions"][end - 1]
+                        handoff = "echo_out" if pivot["tier"] == "clash" else pivot["camelot_move"]
+                    block["handoff_to_next"] = handoff
+                    offset = end
+                return baseline | {"alternatives": grouped["alternatives"],
+                                   "mini_sets": meta | {"groups": blocks}}
+        meta = fallback("constraints", "Grouping conflicted with the plan constraints.",
+                        meta["model"], meta["cache_hit"])
+    except Exception:
+        meta = fallback("unavailable", "Mini-set planning could not finish.")
+    return baseline | {"mini_sets": meta}
+
+
+def _plan_set(tracks, policy, *, playback, curated_playlist_support, curated_playlist_next,
+              play_if_possible_ids, blocks=None, fixed_ends=()):
     """Return feasible exact-file alternatives, or explicit conflict/search evidence.
 
     No event interpretation, filesystem access, clock, random source, or writes.
@@ -455,6 +546,12 @@ def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
             "combined_overlap_conflicts": combined_overlap_conflicts,
         }
     index_by_id = {record["id"]: index for index, record in enumerate(candidates)}
+    block_choices = []
+    block_starts = set()
+    for block in blocks or ():
+        block_starts.add(len(block_choices))
+        indices = tuple(index_by_id[key] for key in block["track_ids"])
+        block_choices.extend([indices] * len(indices))
     required_indices = frozenset(index_by_id[file_id] for file_id in required)
     pin_indices = {position: index_by_id[file_id] for position, file_id in pins.items()}
     reserved = {index_by_id[file_id]: position for file_id, position in pin_positions.items()}
@@ -492,8 +589,10 @@ def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
                     for state in beam
                     for phase_index, phase_duration, phase_ends in phase_options(state)]
         for state, phase_index, phase_duration, phase_ends in expanded:
+            if blocks and phase_index != bisect_right(fixed_ends, position):
+                continue
             choices = ([pin_indices[position]] if position in pin_indices
-                       else range(len(candidates)))
+                       else block_choices[position] if blocks else range(len(candidates)))
             for index in choices:
                 if diagnostics["expansions"] >= MAX_EXPANSIONS:
                     budget_exhausted = True
@@ -540,6 +639,9 @@ def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
                         or (not playback_enabled
                             and duration + sum((durations[i] for i in pending), Fraction(0)) > upper)):
                     continue
+                # Keep the incoming pivot out of the independent block optimization.
+                if position in block_starts:
+                    previous = None
                 cache_key = (phase_index, previous, index)
                 if cache_key not in score_cache:
                     score_cache[cache_key] = score(
@@ -596,6 +698,13 @@ def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
                 or planned_duration != state.duration
                 or not lower <= planned_duration <= upper):
             raise AssertionError("planner produced an invalid alternative")
+        if blocks:
+            # Report actual adjacent-track evidence, including pivots.
+            scored = [score(row, chosen[pos - 1] if pos else None,
+                            bisect_right(state.phase_ends, pos)) for pos, row in enumerate(chosen)]
+            state = replace(state, score=sum(item[0] for item in scored),
+                            reasons=tuple(item[1] for item in scored),
+                            score_terms=tuple(item[2] for item in scored))
         alternative = {
             "tracks": chosen, "duration_s": float(state.duration),
             "delta_s": float(state.duration - target), "score": state.score,

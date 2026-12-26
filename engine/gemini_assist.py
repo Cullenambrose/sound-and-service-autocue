@@ -125,9 +125,13 @@ def _request_body(context):
 
 
 def _call(context, api_key):
+    return call_body(_request_body(context), api_key)
+
+
+def call_body(body, api_key):
     request = urllib.request.Request(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model_name()}:generateContent",
-        data=json.dumps(_request_body(context)).encode(),
+        data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
     )
     try:
@@ -235,17 +239,25 @@ def _ledger(cache_dir):
 
 
 def _answer(context, digest, cache_dir, spend_cap, caller):
+    body = _request_body(context)
+    return cached_request(context, body, cache_dir, spend_cap, caller or _call, _validate_answer,
+                          version=RESPONSE_VERSION)
+
+
+def cached_request(context, body, cache_dir, spend_cap, caller, validate, *, version, identity=None):
     """Serialize paid work across processes; persist a reservation before any network request."""
     _valid_cost(spend_cap)
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     input_price, output_price = prices()
-    body = _request_body(context)
-    prompt_bytes = len(_prompt(context).encode("utf-8"))
+    prompt_bytes = len(body["contents"][0]["parts"][0]["text"].encode("utf-8"))
     if prompt_bytes > MAX_PROMPT_BYTES:
         raise ValueError("Gemini context exceeds the bounded text request size.")
-    fingerprint = {"version": RESPONSE_VERSION, "model": model_name(), "body": body,
-                   "prices": [input_price, output_price]}
+    fingerprint = {"version": version, "model": model_name()}
+    if identity is None:
+        fingerprint.update(body=body, prices=[input_price, output_price])
+    else:
+        fingerprint["context"] = identity
     key = hashlib.sha256(json.dumps(fingerprint, sort_keys=True, allow_nan=False).encode()).hexdigest()
     cache_path = cache_dir / f"{key}.json"
     with (cache_dir / "spending.lock").open("a") as lock:
@@ -266,21 +278,21 @@ def _answer(context, digest, cache_dir, spend_cap, caller):
             raise RuntimeError("GEMINI_API_KEY is not set (environment, .env.local or .env)")
         # UTF-8 bytes conservatively bound text tokens; reserve reasoning separately as well.
         reserve = ((prompt_bytes + 1024) * input_price
-                   + MAX_OUTPUT_TOKENS * 2 * output_price) / 1_000_000
+                   + body["generationConfig"]["maxOutputTokens"] * 2 * output_price) / 1_000_000
         if ledger["spent_usd"] + reserve > spend_cap:
             raise RuntimeError(f"Gemini spend cap ${spend_cap:.2f} reached (including request reservation)")
         ledger["pending"] = {"key": key, "reserved_usd": reserve, "model": model_name()}
         _atomic_json(ledger_path, ledger)
         response_error, usage = None, None
         try:
-            result = (caller or _call)(context, api_key)
+            result = caller(context, api_key)
             if len(result) == 3:
                 answer, cost, usage = result
             else:
                 answer, cost = result
             _valid_cost(cost)
             try:
-                _validate_answer(answer)
+                validate(answer)
             except ValueError as error:
                 response_error = "Invalid Gemini response: " + str(error)
         except ResponseError as error:
@@ -296,7 +308,7 @@ def _answer(context, digest, cache_dir, spend_cap, caller):
         if cost > reserve + 1e-9 or ledger["spent_usd"] > spend_cap + 1e-9:
             ledger["blocked"] = "actual usage exceeded its reservation or spend cap; reconcile pricing and usage"
         _atomic_json(ledger_path, ledger)
-        record = {"cost_usd": cost, "model": model_name(), "version": RESPONSE_VERSION,
+        record = {"cost_usd": cost, "model": model_name(), "version": version,
                   "usage": usage, "prices_per_million": [input_price, output_price]}
         if ledger["blocked"]:
             record["error"] = "Gemini spending blocked: " + ledger["blocked"]

@@ -6,6 +6,7 @@ struct HarmonizeSettings: Equatable {
     var mode = "safe"
     var direction = "any"
     var maxJump: Double?
+    var aiMiniSets = false
 
     func merging(into policy: [String: Any]) -> [String: Any] {
         var result = policy
@@ -13,6 +14,40 @@ struct HarmonizeSettings: Equatable {
         if mode != "safe" { result["harmonic_mode"] = mode }
         if direction != "any" { result["tempo_direction"] = direction }
         if let maxJump { result["max_bpm_jump"] = maxJump }
+        return result
+    }
+}
+
+struct MiniSetGroup: Codable, Equatable {
+    let label: String
+    let summary: String
+    let trackIds: [String]
+    let handoffToNext: String?
+}
+
+struct MiniSetMetadata: Codable, Equatable {
+    let enabled: Bool
+    let cacheHit: Bool
+    let usedFallback: Bool
+    let status: String
+    let note: String
+    let model: String?
+    let groups: [MiniSetGroup]
+
+    var statusText: String {
+        if usedFallback {
+            return "AI mini-sets unavailable — showing harmonized order" + (note.isEmpty ? "" : " · " + note)
+        }
+        return cacheHit ? "AI mini-sets · cached" : "AI mini-sets · grouped by vibe"
+    }
+
+    func headers(for ids: [String]) -> [String: MiniSetGroup] {
+        guard !usedFallback else { return [:] }
+        var result: [String: MiniSetGroup] = [:]
+        for group in groups {
+            let members = Set(group.trackIds)
+            if let first = ids.first(where: members.contains) { result[first] = group }
+        }
         return result
     }
 }
@@ -71,4 +106,9 @@ struct HarmonizedOrder: Equatable {
         }
         return result
     }
+}
+
+// Only the optional grouping envelope is needed by the Foundation client.
+struct NativePlanResponse: Decodable {
+    let miniSets: MiniSetMetadata?
 }
