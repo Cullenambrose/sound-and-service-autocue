@@ -13,6 +13,7 @@ struct RootView: View {
                 ConnectView()
             }
         }
+        .background(CobaltTheme.canvas)
         .safeAreaInset(edge: .bottom) { MessageBar() }
     }
 }
@@ -23,9 +24,9 @@ struct MessageBar: View {
 
     var body: some View {
         if let error = model.errorMessage {
-            bar(error, symbol: "exclamationmark.triangle.fill", tint: .orange) { model.errorMessage = nil }
+            bar(error, symbol: "exclamationmark.triangle.fill", tint: CobaltTheme.error) { model.errorMessage = nil }
         } else if let notice = model.notice {
-            bar(notice, symbol: "checkmark.circle.fill", tint: .green) { model.notice = nil }
+            bar(notice, symbol: "checkmark.circle.fill", tint: CobaltTheme.ready) { model.notice = nil }
         }
     }
 
@@ -36,7 +37,7 @@ struct MessageBar: View {
             Button("Dismiss", action: close).buttonStyle(.borderless)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(.bar)
+        .background(tint.opacity(0.1))
     }
 }
 
@@ -47,7 +48,8 @@ struct ConnectView: View {
         @Bindable var model = model
         VStack(spacing: 24) {
             Image(systemName: "music.note.list")
-                .font(.system(size: 44)).foregroundStyle(.tint).accessibilityHidden(true)
+                .font(.system(size: 44)).foregroundStyle(CobaltTheme.info)
+                .padding(16).background(CobaltTheme.tintSurface, in: Circle()).accessibilityHidden(true)
             Text("Booth Buddy").font(.largeTitle.weight(.semibold))
             Text("Your clients pick their music in your booking site. Booth Buddy finds those songs in your library and builds the crates for each gig.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 440)
@@ -62,11 +64,11 @@ struct ConnectView: View {
                         .accessibilityLabel("Code \(ticket.userCode.map(String.init).joined(separator: " "))")
                     ProgressView().controlSize(.small)
                     HStack {
-                        Button("Open Approval Page") { model.openApprovalPage(ticket) }.buttonStyle(.borderedProminent)
-                        Button("Cancel") { model.cancelPairing() }
+                        Button("Open Approval Page") { model.openApprovalPage(ticket) }.buttonStyle(CobaltPrimaryButtonStyle())
+                        Button("Cancel") { model.cancelPairing() }.buttonStyle(CobaltSecondaryButtonStyle())
                     }
                 }
-                .padding(24).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+                .padding(24).background(CobaltTheme.tintSurface, in: RoundedRectangle(cornerRadius: 12))
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Your booking site address").font(.headline)
@@ -75,13 +77,13 @@ struct ConnectView: View {
                         .onSubmit { model.connect() }
                 }
                 Button("Connect") { model.connect() }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .buttonStyle(CobaltPrimaryButtonStyle()).controlSize(.large)
                     .disabled(model.siteAddress.trimmingCharacters(in: .whitespaces).isEmpty)
                 Text("You'll approve this Mac while signed in to your booking site. Booth Buddy never asks for your password.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 400)
             }
         }
-        .padding(40)
+        .modifier(CobaltCard(padding: 30))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -130,6 +132,9 @@ struct GigList: View {
                 GigRow(event: event, sheet: model.sheet(for: event.bookingId)).tag(event.bookingId)
             }
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(CobaltTheme.card)
         .overlay { if model.isRefreshing && model.events.isEmpty { ProgressView() } }
         .navigationTitle("Gigs")
     }
@@ -154,16 +159,15 @@ struct GigRow: View {
                 StatusChip(status: event.plannerStatus)
                 if event.planChangedSinceLastPrep {
                     Label("Plan changed", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption.weight(.medium)).foregroundStyle(.orange)
+                        .font(.caption.weight(.medium)).foregroundStyle(CobaltTheme.warningText)
                         .accessibilityLabel("The client changed the plan since your last prep")
                 }
-                if let sheet {
-                    let r = sheet.readiness
-                    if r.total > 0 { Text("\(r.found) of \(r.total) songs found").font(.caption).foregroundStyle(.secondary) }
-                }
+            }
+            if let r = sheet?.readiness, r.total > 0 {
+                Text("\(r.found) of \(r.total) songs found").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 8)
     }
 }
 
@@ -172,11 +176,9 @@ struct StatusChip: View {
 
     var body: some View {
         let ready = status?.allowsCrateWrites ?? false
-        Label(status?.label ?? "No music plan yet", systemImage: ready ? "lock.fill" : "pencil")
-            .labelStyle(.titleAndIcon)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background((ready ? Color.green : Color.secondary).opacity(0.15), in: Capsule())
+        CobaltStatusBadge(title: status?.label ?? "No music plan yet",
+                          symbol: ready ? "lock.fill" : "pencil",
+                          color: ready ? CobaltTheme.ready : CobaltTheme.info)
     }
 }
 

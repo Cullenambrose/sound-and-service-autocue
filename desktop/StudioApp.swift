@@ -135,13 +135,42 @@ func canonicalNativeFileURL(_ location: URL) throws -> URL {
 
 // Branded foreground colors retain readable contrast in both native appearances.
 enum BoothBrand {
-    static let buttonFill = Color(red: 0.02, green: 0.42, blue: 0.35)
-    static let teal = Color(nsColor: NSColor(name: NSColor.Name("BoothBuddyTeal")) { appearance in
-        if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
-            return NSColor(srgbRed: 0.22, green: 0.78, blue: 0.65, alpha: 1)
-        }
-        return NSColor(srgbRed: 0.02, green: 0.42, blue: 0.35, alpha: 1)
-    })
+    private static func adaptive(_ light: Int, _ dark: Int, darkAlpha: CGFloat = 1) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let rgb = isDark ? dark : light
+            return NSColor(srgbRed: CGFloat(rgb >> 16) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255,
+                           alpha: isDark ? darkAlpha : 1)
+        })
+    }
+
+    static let cobalt = adaptive(0x1A73E8, 0x4285F4)
+    static let info = adaptive(0x1A73E8, 0x8AB4F8)
+    static let onCobalt = adaptive(0xFFFFFF, 0x071426)
+    static let tintSurface = adaptive(0xE8F0FE, 0x4285F4, darkAlpha: 0.16)
+    static let canvas = adaptive(0xF6F8FC, 0x17191D)
+    static let card = adaptive(0xFFFFFF, 0x22252A)
+    static let border = adaptive(0xDADCE0, 0x41454B)
+    static let ready = adaptive(0x1E8E3E, 0x81C995)
+    static let warning = adaptive(0xF9AB00, 0xFDD663)
+    static let warningText = adaptive(0x855400, 0xFDD663)
+    static let error = adaptive(0xD93025, 0xF28B82)
+}
+
+private struct StudioCard: ViewModifier {
+    @Environment(\.displayScale) private var scale
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content.background(
+            shape.fill(BoothBrand.card)
+                .shadow(color: .black.opacity(0.07), radius: 3, y: 1)
+                .overlay(shape.strokeBorder(BoothBrand.border, lineWidth: 1 / scale))
+        )
+    }
 }
 
 // Native models retain the backend's exact files and diagnostics; they do not rank tracks.
@@ -2219,7 +2248,7 @@ struct NativeDetailBoundaryNote: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: systemImage)
-                .foregroundStyle(BoothBrand.teal)
+                .foregroundStyle(BoothBrand.info)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -2227,7 +2256,7 @@ struct NativeDetailBoundaryNote: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .modifier(StudioCard(radius: 12))
     }
 }
 
@@ -2263,7 +2292,7 @@ struct NativePageHeader: View {
             Text(eyebrow.uppercased())
                 .font(.caption.weight(.semibold))
                 .tracking(1.2)
-                .foregroundStyle(BoothBrand.teal)
+                .foregroundStyle(BoothBrand.info)
             Text(title)
                 .font(.system(size: 32, weight: .bold, design: .rounded))
             Text(detail)
@@ -2284,7 +2313,7 @@ struct NativeMetricCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Image(systemName: systemImage)
                 .font(.title3)
-                .foregroundStyle(BoothBrand.teal)
+                .foregroundStyle(BoothBrand.info)
             Text(value)
                 .font(.title2.weight(.bold))
             Text(title)
@@ -2296,7 +2325,7 @@ struct NativeMetricCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .modifier(StudioCard(radius: 14))
     }
 }
 
@@ -2311,7 +2340,7 @@ struct NativeActionCard: View {
             HStack(spacing: 14) {
                 Image(systemName: systemImage)
                     .font(.title2)
-                    .foregroundStyle(BoothBrand.teal)
+                    .foregroundStyle(BoothBrand.info)
                     .frame(width: 34)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
@@ -2331,7 +2360,7 @@ struct NativeActionCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .modifier(StudioCard(radius: 14))
         .accessibilityHint("Opens the detailed workspace")
     }
 }
@@ -2353,7 +2382,7 @@ struct NativeOverviewLayout<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .accessibilityIdentifier("workspace-scroll")
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BoothBrand.canvas)
     }
 }
 
@@ -2428,7 +2457,7 @@ struct NativeDJXMLReviewView: View {
             }
             if !message.isEmpty { Text(message).font(.caption).textSelection(.enabled).accessibilityIdentifier("djxml-review-message") }
         }
-        .padding(18).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .padding(18).modifier(StudioCard(radius: 14))
     }
 
     private func clear() { review = nil; sourcePath = ""; fingerprint = ""; selected = 0; message = "" }
@@ -2502,7 +2531,7 @@ struct LibraryScanCard: View {
                 } label: {
                     Label(isScanning ? "Starting…" : "Start scan", systemImage: "play.fill")
                 }
-                .buttonStyle(.borderedProminent).tint(BoothBrand.buttonFill).foregroundStyle(.white)
+                .buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt)
                 .accessibilityIdentifier("library-start-scan")
                 .disabled(!validPath || isScanning)
                 if let openDetailedWorkspace {
@@ -2517,13 +2546,13 @@ struct LibraryScanCard: View {
             if !scanMessage.isEmpty {
                 Text(scanMessage)
                     .font(.caption)
-                    .foregroundStyle(scanMessage.hasPrefix("Scan started") || isScanning ? Color.secondary : Color.red)
+                    .foregroundStyle(scanMessage.hasPrefix("Scan started") || isScanning ? Color.secondary : BoothBrand.error)
                     .accessibilityAddTraits(.updatesFrequently)
             }
             ScanProgressView(controller: controller, trigger: scanMessage)
         }
         .padding(18)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .modifier(StudioCard(radius: 14))
     }
 
     private func chooseFolder() {
@@ -2598,7 +2627,7 @@ struct HarmonizeControls: View {
                         set: { settings.maxJump = $0 }), format: .number)
                         .textFieldStyle(.roundedBorder).frame(width: 80)
                         .accessibilityIdentifier("planner-max-bpm-jump")
-                    if jump <= 0 { Text("Enter a positive BPM jump.").foregroundStyle(.red) }
+                    if jump <= 0 { Text("Enter a positive BPM jump.").foregroundStyle(BoothBrand.error) }
                 }
             }
             Toggle("AI Mini-Sets", isOn: $settings.aiMiniSets)
@@ -2607,7 +2636,7 @@ struct HarmonizeControls: View {
             Text("Non-default controls override advanced JSON. Balanced, Safe, Any and an unchecked jump limit use the JSON value when present.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .tint(BoothBrand.teal)
+        .tint(BoothBrand.cobalt)
     }
 }
 
@@ -2615,10 +2644,10 @@ struct TransitionBadgeView: View {
     let badge: TransitionBadge
     private var color: Color {
         switch badge.tier {
-        case .green: return .green
-        case .yellow: return .yellow
-        case .blue: return .blue
-        case .clash: return .red
+        case .green: return BoothBrand.ready
+        case .yellow: return BoothBrand.warning
+        case .blue: return BoothBrand.info
+        case .clash: return BoothBrand.error
         }
     }
     var body: some View {
@@ -2630,7 +2659,8 @@ struct TransitionBadgeView: View {
         }
         .font(.caption.weight(badge.tier == .clash ? .bold : .medium))
         .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(color.opacity(0.16), in: Capsule())
+        .background(color.opacity(0.12), in: Capsule())
+        .overlay(Capsule().strokeBorder(color.opacity(0.32), lineWidth: 0.5))
         .help(badge.reason).accessibilityElement(children: .combine).accessibilityHint(badge.reason)
     }
 }
@@ -2658,13 +2688,13 @@ struct BridgePicker: View {
             }
             .buttonStyle(.bordered).controlSize(.small)
             .font(.callout.weight(weak ? .bold : .regular))
-            .tint(weak ? BoothBrand.teal : .secondary)
+            .tint(weak ? BoothBrand.info : .secondary)
             .accessibilityIdentifier("planner-suggest-bridge-\(position)")
             .popover(isPresented: $showing) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("\(a.title) → \(b.title)").font(.headline)
                     if !error.isEmpty {
-                        Text(error).foregroundStyle(.red)
+                        Text(error).foregroundStyle(BoothBrand.error)
                     } else if let candidates {
                         if candidates.isEmpty { Text("No matching bridge in this search.") }
                         ForEach(candidates, id: \.fileId) { candidate in
@@ -2680,7 +2710,7 @@ struct BridgePicker: View {
                                     showing = false
                                     insert(edited)
                                 }
-                                .buttonStyle(.borderedProminent).tint(BoothBrand.buttonFill)
+                                .buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt)
                                 .accessibilityIdentifier("planner-insert-bridge-\(candidate.fileId)")
                             }
                             if let path = candidate.track.path { Text(path).font(.caption2).foregroundStyle(.secondary) }
@@ -2792,7 +2822,7 @@ struct PlannerBuilderCard: View {
                 }
             }
             if !validInputs {
-                Text("Event data and planner policy must each be a valid JSON object.").font(.caption).foregroundStyle(.red)
+                Text("Event data and planner policy must each be a valid JSON object.").font(.caption).foregroundStyle(BoothBrand.error)
             }
             HStack {
                 Button {
@@ -2821,7 +2851,7 @@ struct PlannerBuilderCard: View {
                 } label: {
                     Label(isPlanning ? "Generating…" : "Generate alternatives", systemImage: "wand.and.stars")
                 }
-                .buttonStyle(.borderedProminent).tint(BoothBrand.buttonFill).foregroundStyle(.white).accessibilityIdentifier("planner-generate")
+                .buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt).accessibilityIdentifier("planner-generate")
                 .disabled(isPlanning || !validInputs || (drafts.harmonize.maxJump ?? 1) <= 0)
                 if let openDetailedWorkspace {
                     Button("Open advanced planner", action: openDetailedWorkspace).buttonStyle(.bordered)
@@ -2837,7 +2867,7 @@ struct PlannerBuilderCard: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(Array(result.response.unresolved.enumerated()), id: \.offset) { _, issue in
-                    Text(issue.diagnosticText).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    Text(issue.diagnosticText).font(.caption).foregroundStyle(BoothBrand.warningText).textSelection(.enabled)
                 }
                 if result.feasible {
                     TextField("Name for the reviewed crate", text: $drafts.plannedCrateName)
@@ -2865,7 +2895,7 @@ struct PlannerBuilderCard: View {
                     .id(index)
                     if result.edits[index] != nil {
                         Text("Bridge edits are draft only. Timing, pins and phase constraints need a new plan before approval.")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.caption).foregroundStyle(BoothBrand.warningText)
                         Button("Restore generated order") {
                             clearReview()
                             planResult?.edits[index] = nil
@@ -2889,7 +2919,7 @@ struct PlannerBuilderCard: View {
                 }
             }
             if previewBusy { ProgressView("Preparing exact-file proposal…") }
-            if !previewError.isEmpty { Text(previewError).font(.caption).foregroundStyle(.red) }
+            if !previewError.isEmpty { Text(previewError).font(.caption).foregroundStyle(BoothBrand.error) }
             if let proposal { NativePlanApprovalView(controller: controller, proposal: proposal) }
             NativeApprovalRecoveryView(controller: controller)
             NativeEditRecoveryView(controller: controller)
@@ -2906,7 +2936,7 @@ struct PlannerBuilderCard: View {
         .onChange(of: drafts.plannedCrateName) { _ in proposal = nil }
         .onDisappear { audition.stop() }
         .padding(18)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .modifier(StudioCard(radius: 14))
     }
 
     private func clearReview() {
@@ -2953,7 +2983,7 @@ struct NativeAlternativeCard: View {
                 }
                 if let group = headers[track.id] {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(group.label).font(.subheadline.bold()).foregroundStyle(BoothBrand.teal)
+                        Text(group.label).font(.subheadline.bold()).foregroundStyle(BoothBrand.info)
                         if !group.summary.isEmpty { Text(group.summary).font(.caption).foregroundStyle(.secondary) }
                     }.padding(.top, 4)
                 }
@@ -2973,7 +3003,7 @@ struct NativeAlternativeCard: View {
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -2994,20 +3024,20 @@ struct NativeTransitionReview: View {
                     Text("Timing evidence: \(report.status)").font(.headline).accessibilityIdentifier("transition-status-\(index)")
                     if let duration = report.fullFileRuntimeS { Text("Full-file runtime: \(nativeDuration(duration))").font(.caption) }
                     if report.status == "estimated", let elapsed = report.estimatedElapsedS { Text("Reviewed-window estimate: \(nativeDuration(elapsed)). Not measured playback.").font(.caption) }
-                    else { Text("No complete mixed-runtime estimate. Review missing windows and overlaps before relying on mixed timing.").font(.caption).foregroundStyle(.orange) }
-                    ForEach(Array(report.issues.enumerated()), id: \.offset) { _, issue in Text(issue.diagnosticText).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
+                    else { Text("No complete mixed-runtime estimate. Review missing windows and overlaps before relying on mixed timing.").font(.caption).foregroundStyle(BoothBrand.warningText) }
+                    ForEach(Array(report.issues.enumerated()), id: \.offset) { _, issue in Text(issue.diagnosticText).font(.caption).foregroundStyle(BoothBrand.warningText).textSelection(.enabled) }
                     ForEach(Array(report.transitions.enumerated()), id: \.offset) { pairIndex, pair in
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(pairIndex + 1). \(name(pair.fromId)) → \(name(pair.toId))").font(.caption.weight(.semibold))
                             Text("BPM: \(pair.bpm.map { $0.map { String(format: "%.1f", $0) } ?? "unknown" }.joined(separator: " → ")) · Keys: \(pair.camelotKeys.map { $0 ?? "unknown" }.joined(separator: " → "))").font(.caption)
                             if let tempo = pair.tempoChangePercent { Text(String(format: "Tagged tempo change: %+.1f%%", tempo)).font(.caption) }
                             Text(pair.overlapS.map { "Explicit overlap: \($0) seconds" } ?? "Explicit overlap: missing").font(.caption)
-                            ForEach(pair.warnings, id: \.self) { warning in Text(warning.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(.orange) }
+                            ForEach(pair.warnings, id: \.self) { warning in Text(warning.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(BoothBrand.warningText) }
                             Text(pair.assumptions).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     Text(report.note).font(.caption2).foregroundStyle(.secondary)
-                } else { Text("Transition timing evidence is unavailable for this alternative.").font(.caption).foregroundStyle(.orange) }
+                } else { Text("Transition timing evidence is unavailable for this alternative.").font(.caption).foregroundStyle(BoothBrand.warningText) }
                 Text("Single-file listening from the selected plan, one player at a time. Audio is verified in memory (up to 64 MiB); nothing is written or uploaded. Listening does not review cue windows, infer an overlap or approve a transition.")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(Array(alternative.tracks.enumerated()), id: \.offset) { trackIndex, track in
@@ -3055,7 +3085,7 @@ struct PlannerJSONEditor: View {
                 .font(.system(.body, design: .monospaced))
                 .frame(minHeight: 120)
                 .padding(6)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
         }
         .frame(maxWidth: .infinity)
@@ -3183,12 +3213,12 @@ struct ReadinessOverview: View {
 struct ReadinessChecklist: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ReadinessRow(title: "Local workspace", detail: "Running on this Mac", systemImage: "checkmark.circle.fill", color: .green)
-            ReadinessRow(title: "Source audio", detail: "Never copied or modified", systemImage: "checkmark.circle.fill", color: .green)
-            ReadinessRow(title: "Human review", detail: "Required before durable changes", systemImage: "person.fill.checkmark", color: .orange)
+            ReadinessRow(title: "Local workspace", detail: "Running on this Mac", systemImage: "checkmark.circle.fill", color: BoothBrand.ready)
+            ReadinessRow(title: "Source audio", detail: "Never copied or modified", systemImage: "checkmark.circle.fill", color: BoothBrand.ready)
+            ReadinessRow(title: "Human review", detail: "Required before durable changes", systemImage: "person.fill.checkmark", color: BoothBrand.warning)
         }
         .padding(18)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .modifier(StudioCard(radius: 14))
     }
 }
 
@@ -3227,7 +3257,7 @@ struct NativeEmptyState: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .modifier(StudioCard(radius: 14))
     }
 }
 
@@ -3270,7 +3300,7 @@ struct WorkspaceHeader: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background(.bar)
+        .background(BoothBrand.card)
     }
 
     private var isReady: Bool {
@@ -3289,8 +3319,9 @@ struct StatusBadge: View {
                 .frame(width: 7, height: 7)
             Text(label)
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.secondary)
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(color.opacity(0.12), in: Capsule())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(label)
     }
@@ -3306,9 +3337,9 @@ struct StatusBadge: View {
 
     private var color: Color {
         switch phase {
-        case .starting, .loading: return .orange
-        case .ready: return BoothBrand.teal
-        case .failed: return .red
+        case .starting, .loading: return BoothBrand.info
+        case .ready: return BoothBrand.ready
+        case .failed: return BoothBrand.error
         }
     }
 }
@@ -3325,14 +3356,14 @@ struct BoothBuddySidebar: View {
     ]
 
     var body: some View {
-        let brandTeal = BoothBrand.teal
+        let brandColor = BoothBrand.info
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("BOOTH BUDDY")
                         .font(.system(size: 22, weight: .bold, design: .rounded))
-                        .foregroundStyle(brandTeal)
+                        .foregroundStyle(brandColor)
                     Text("Your local DJ workspace")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -3360,13 +3391,13 @@ struct BoothBuddySidebar: View {
                                 .font(.body.weight(.semibold))
                                 .frame(width: 22)
                         }
-                        .foregroundStyle(selectedSection == section.0 ? brandTeal : Color.primary)
+                        .foregroundStyle(selectedSection == section.0 ? brandColor : Color.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .background(
                             selectedSection == section.0
-                                ? brandTeal.opacity(0.16)
+                                ? BoothBrand.tintSurface
                                 : Color.clear,
                             in: RoundedRectangle(cornerRadius: 9)
                         )
@@ -3381,7 +3412,7 @@ struct BoothBuddySidebar: View {
 
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(brandTeal)
+                        .fill(BoothBrand.ready)
                         .frame(width: 8, height: 8)
                     Text("On this Mac")
                         .font(.caption.weight(.medium))
@@ -3392,7 +3423,7 @@ struct BoothBuddySidebar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BoothBrand.card)
         .frame(minWidth: 230, idealWidth: 250, maxWidth: 300)
     }
 }
@@ -3403,12 +3434,12 @@ struct LoadingView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(BoothBrand.teal)
+            Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(BoothBrand.info)
             ProgressView()
             Text(message).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BoothBrand.canvas)
     }
 }
 
@@ -3419,7 +3450,7 @@ struct FailureView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(BoothBrand.warningText)
             Text("BOOTH BUDDY could not start").font(.title2.weight(.semibold))
             Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
@@ -3455,7 +3486,7 @@ struct BoothBuddyApp: App {
         WindowGroup("BOOTH BUDDY") {
             BoothBuddyRootView(phase: $phase, controller: controller)
                 .preferredColorScheme(testAppearance)
-                .tint(BoothBrand.teal)
+                .tint(BoothBrand.cobalt)
                 .task {
                     appDelegate.onTerminate = { controller.stop() }
                     controller.onPhaseChange = { newPhase in
@@ -3523,7 +3554,7 @@ struct CatalogSearchView: View {
             if loading {
                 ProgressView("Searching the index…")
             } else if !message.isEmpty {
-                Text(message).foregroundStyle(.red).font(.caption)
+                Text(message).foregroundStyle(BoothBrand.error).font(.caption)
                 Button("Retry search") { attempt += 1 }
             } else {
                 Text("\(total) matching \(total == 1 ? "track" : "tracks")\(total > tracks.count ? " · showing first \(tracks.count)" : "")")
@@ -3546,14 +3577,14 @@ struct CatalogSearchView: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 8))
                         .accessibilityElement(children: .combine)
                     }
                 }
             }
         }
         .padding(18)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .modifier(StudioCard(radius: 14))
         .task(id: searchKey) {
             loading = true
             message = ""
@@ -3625,7 +3656,7 @@ struct NativeLibraryIndexView: View {
                     if visible.isEmpty { Text("No loaded records match these filters.").font(.caption).foregroundStyle(.secondary) }
                     ForEach(visible) { file in fileCard(file) }
                 }
-                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("index-error") }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error).textSelection(.enabled).accessibilityIdentifier("index-error") }
             }
         }
         .sheet(item: $reviewFile) { file in NativeInboxReviewConfirmation(controller: controller, file: file) }
@@ -3650,10 +3681,10 @@ struct NativeLibraryIndexView: View {
     }
     private func rootCard(_ root: NativeIndexedRoot) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(root.state.capitalized).font(.subheadline.weight(.semibold)).foregroundStyle(root.state == "online" ? BoothBrand.teal : .orange).accessibilityIdentifier("index-root-state")
+            Text(root.state.capitalized).font(.subheadline.weight(.semibold)).foregroundStyle(root.state == "online" ? BoothBrand.ready : BoothBrand.warningText).accessibilityIdentifier("index-root-state")
             Text(root.path).font(.caption).textSelection(.enabled)
             Text("Published scan revision \(root.scanRevision)").font(.caption2).foregroundStyle(.secondary)
-            if !root.availabilityError.isEmpty { Text(root.availabilityError).font(.caption).foregroundStyle(.orange) }
+            if !root.availabilityError.isEmpty { Text(root.availabilityError).font(.caption).foregroundStyle(BoothBrand.warningText) }
             if root.state == "offline" {
                 Button("Reconnect moved folder…") { reconnectRoot = root }
                     .accessibilityIdentifier("reconnect-review-\(root.id)")
@@ -3666,7 +3697,7 @@ struct NativeLibraryIndexView: View {
                 if let monitor {
                     if monitor.enabled == 1 { Text("Next eligible scan: \(Date(timeIntervalSince1970: monitor.nextScan).formatted(date: .abbreviated, time: .shortened)). Requires the local service to be running.").font(.caption2).foregroundStyle(.secondary) }
                     if let job = monitor.lastJob { Text("Last polling job: \(job)").font(.caption2).textSelection(.enabled) }
-                    if !monitor.error.isEmpty { Text("Monitoring error: \(monitor.error)").font(.caption).foregroundStyle(.orange) }
+                    if !monitor.error.isEmpty { Text("Monitoring error: \(monitor.error)").font(.caption).foregroundStyle(BoothBrand.warningText) }
                 }
                 Button("Review folder monitoring…") { monitorSelection = NativeMonitorSelection(root: root, monitor: monitor) }
                     .accessibilityIdentifier("monitor-review-\(root.id)")
@@ -3680,17 +3711,17 @@ struct NativeLibraryIndexView: View {
             Text(file.tag("artist").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Artist tag missing" : file.tag("artist")).font(.caption)
             Text(file.relativePath).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
             Text("Inbox: \(file.status) · revision \(file.revision) · indexed \(file.available == 1 ? "available" : "unavailable")").font(.caption)
-            if let root = roots.first(where: { $0.id == file.rootId }), root.state != "online" { Text("Folder was offline at the last check; the indexed record is retained.").font(.caption).foregroundStyle(.orange) }
-            if file.needsSearchTags { Text("Title or artist tags need review before this file can appear in catalog search.").font(.caption).foregroundStyle(.orange) }
+            if let root = roots.first(where: { $0.id == file.rootId }), root.state != "online" { Text("Folder was offline at the last check; the indexed record is retained.").font(.caption).foregroundStyle(BoothBrand.warningText) }
+            if file.needsSearchTags { Text("Title or artist tags need review before this file can appear in catalog search.").font(.caption).foregroundStyle(BoothBrand.warningText) }
             if !file.missingMetadata.isEmpty { Text("Missing indexed metadata: \(file.missingMetadata.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary) }
-            if !file.error.isEmpty { Text(file.error).font(.caption).foregroundStyle(.orange) }
+            if !file.error.isEmpty { Text(file.error).font(.caption).foregroundStyle(BoothBrand.warningText) }
             if file.exactHashGroupCount > 1 { Text("Indexed same-hash group: \(file.exactHashGroupCount) files. This is not a deletion recommendation.").font(.caption).foregroundStyle(.secondary) }
             Button("Review inbox status…") { reviewFile = file }
                 .accessibilityIdentifier("index-review-\(file.fileId)")
                 .disabled(controller.approvalBusy || controller.hasPendingNativeOperation || controller.workflowJournal == nil)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -3720,11 +3751,11 @@ struct NativeInboxReviewConfirmation: View {
                         do { try await controller.saveNativeInboxReview(file, status: status); dismiss() }
                         catch { message = error.localizedDescription }
                     }
-                }.buttonStyle(.borderedProminent).tint(BoothBrand.teal)
+                }.buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt)
                     .accessibilityIdentifier("inbox-review-save")
                     .disabled(status == file.status || controller.approvalBusy || controller.hasPendingNativeOperation || controller.workflowJournal == nil)
             }
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red).accessibilityIdentifier("inbox-review-error") }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error).accessibilityIdentifier("inbox-review-error") }
         }.padding(24).frame(width: 540)
     }
 }
@@ -3749,7 +3780,7 @@ struct NativeInboxReviewRecoveryView: View {
                         } catch { message = error.localizedDescription }
                     }
                 }.accessibilityIdentifier("inbox-review-retry").disabled(controller.approvalBusy)
-                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error) }
             }
         }
     }
@@ -3840,10 +3871,10 @@ struct NativeMonitorConfirmation: View {
                         do { try await controller.saveNativeMonitor(selection, enabled: enabled, interval: seconds); dismiss() }
                         catch { message = error.localizedDescription }
                     }
-                }.buttonStyle(.borderedProminent).tint(BoothBrand.teal).accessibilityIdentifier("monitor-save")
+                }.buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt).accessibilityIdentifier("monitor-save")
                     .disabled(!changed || !(60...86400).contains(seconds ?? 0) || controller.approvalBusy || controller.hasPendingNativeOperation || controller.workflowJournal == nil)
             }
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red).accessibilityIdentifier("monitor-error") }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error).accessibilityIdentifier("monitor-error") }
         }.padding(24).frame(width: 540)
     }
 }
@@ -3869,7 +3900,7 @@ struct NativeMonitorRecoveryView: View {
                         } catch { message = error.localizedDescription }
                     }
                 }.accessibilityIdentifier("monitor-retry").disabled(controller.approvalBusy)
-                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error) }
             }
         }
     }
@@ -3969,11 +4000,11 @@ struct NativeReassociationConfirmation: View {
                         do { admittedJob = try await controller.saveNativeReassociation(root, replacement: replacement) }
                         catch { message = error.localizedDescription }
                     }
-                }.buttonStyle(.borderedProminent).tint(BoothBrand.teal).accessibilityIdentifier("reconnect-save")
+                }.buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt).accessibilityIdentifier("reconnect-save")
                     .disabled(!replacement.hasPrefix("/") || root.state != "offline" || admittedJob != nil || controller.approvalBusy || controller.hasPendingNativeOperation || controller.workflowJournal == nil)
             }
             if let admittedJob { Text("Verification job admitted: \(admittedJob). Check its completed result before treating the folder as reconnected.").font(.caption).accessibilityIdentifier("reconnect-admitted") }
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red).accessibilityIdentifier("reconnect-error") }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error).accessibilityIdentifier("reconnect-error") }
         }.padding(24).frame(width: 560)
     }
 }
@@ -4004,7 +4035,7 @@ struct NativeReassociationRecoveryView: View {
                 Text("Most recent folder verification job: \(last.jobId)").font(.caption).textSelection(.enabled).accessibilityIdentifier("reconnect-last-job")
                 Text("Admission is not completion. Inspect Recent scans for verified publication or a failure, then refresh index evidence.").font(.caption).foregroundStyle(.secondary)
             }
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error) }
         }
     }
 }
@@ -4094,7 +4125,7 @@ struct ScanProgressView: View {
             }
             if !cancelMessage.isEmpty { Text(cancelMessage).font(.caption).textSelection(.enabled).accessibilityIdentifier("scan-cancel-message") }
             if !message.isEmpty {
-                Text(message).font(.caption).foregroundStyle(.red)
+                Text(message).font(.caption).foregroundStyle(BoothBrand.error)
                 Button("Retry scan status") { retry += 1 }
             } else if let lastUpdated {
                 HStack {
@@ -4132,13 +4163,13 @@ struct ScanProgressView: View {
                     Text("Folder reconnection verification · root \(job.rootId ?? "unavailable")").font(.caption2)
                     if job.verifiedReassociation {
                         Text("Verified reconnection published · \(job.result?.verifiedFiles ?? 0) required file(s). Refresh index evidence.")
-                            .font(.caption).foregroundStyle(BoothBrand.teal).accessibilityIdentifier("reconnect-job-verified")
+                            .font(.caption).foregroundStyle(BoothBrand.ready).accessibilityIdentifier("reconnect-job-verified")
                     } else if job.status == "completed" {
-                        Text("No matching verified reconnection result was returned. Refresh before relying on this folder.").font(.caption).foregroundStyle(.orange)
+                        Text("No matching verified reconnection result was returned. Refresh before relying on this folder.").font(.caption).foregroundStyle(BoothBrand.warningText)
                     }
                 }
                 if let error = job.error, !error.isEmpty {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                    Text(error).font(.caption).foregroundStyle(BoothBrand.error)
                 }
                 if ["queued", "running"].contains(job.status) {
                     Button("Request cancellation") {
@@ -4203,7 +4234,7 @@ struct EvidenceSummaryPanel: View {
                 }
                 if !summary.healthAvailable && mode != .capabilities {
                     Text("Indexed health evidence is unavailable. Refresh after the catalog is initialized.")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(BoothBrand.warningText)
                 }
                 Button("Refresh evidence") { retry += 1 }
                     .accessibilityIdentifier("refresh-evidence")
@@ -4242,7 +4273,7 @@ struct EvidenceSummaryPanel: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .modifier(StudioCard(radius: 8))
         .accessibilityElement(children: .combine)
     }
 }
@@ -4718,12 +4749,12 @@ struct NativePlanApprovalView: View {
                     catch { message = error.localizedDescription }
                 }
             }
-            .buttonStyle(.borderedProminent).tint(BoothBrand.buttonFill).foregroundStyle(.white).accessibilityIdentifier("plan-approve")
+            .buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt).accessibilityIdentifier("plan-approve")
             .disabled(alreadySaved || controller.approvalBusy || controller.workflowJournal == nil || controller.hasPendingNativeOperation)
             if !message.isEmpty { Text(message).font(.caption).textSelection(.enabled) }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -4734,7 +4765,7 @@ struct NativeApprovalRecoveryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !controller.workflowJournalError.isEmpty {
-                Text(controller.workflowJournalError).foregroundStyle(.red).font(.caption).accessibilityIdentifier("native-recovery-error")
+                Text(controller.workflowJournalError).foregroundStyle(BoothBrand.error).font(.caption).accessibilityIdentifier("native-recovery-error")
             }
             if let pending = controller.workflowJournal?.pending {
                 Text(pending.rejected ? "Approval rejected" : "Approval needs reconciliation")
@@ -4762,7 +4793,7 @@ struct NativeApprovalRecoveryView: View {
                     .accessibilityIdentifier("native-retry-approval").disabled(controller.approvalBusy)
                 }
             }
-            if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+            if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundStyle(BoothBrand.error) }
         }
     }
 }
@@ -4783,7 +4814,7 @@ struct NativeSavedPlansView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         NativeCrateExportView(controller: controller, crateId: crate.id, revision: crate.revision, name: crate.name)
                     }
-                    .padding(12).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(12).background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 10))
                 }
             }
         }
@@ -4811,7 +4842,7 @@ struct NativeCrateExportView: View {
                 .font(.caption).foregroundStyle(.secondary)
             if controller.hasPendingNativeOperation {
                 Label("A saved change still needs reconciliation. Review recovery before relying on this crate.", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange).accessibilityIdentifier("gig-recovery-warning")
+                    .font(.caption).foregroundStyle(BoothBrand.warningText).accessibilityIdentifier("gig-recovery-warning")
             }
             Text(preview == nil ? "File availability: not checked for this view. Verify the current crate below." : (preview!.manifest.ready ? "File availability: verified at the last preview. Saving checks source bytes again." : "File availability: blocked. Resolve the listed memberships before exporting."))
                 .font(.caption).accessibilityIdentifier("gig-file-status")
@@ -4835,10 +4866,10 @@ struct NativeCrateExportView: View {
             if let preview {
                 Text("\(preview.manifest.requested) requested · \(preview.manifest.eligible) verified · \(preview.manifest.blocked) blocked")
                     .font(.caption.weight(.medium)).accessibilityIdentifier("native-export-counts")
-                ForEach(preview.manifest.blockers, id: \.self) { Text($0).font(.caption).foregroundStyle(.red) }
+                ForEach(preview.manifest.blockers, id: \.self) { Text($0).font(.caption).foregroundStyle(BoothBrand.error) }
                 ForEach(Array(preview.manifest.entries.enumerated()), id: \.offset) { _, entry in
                     if !entry.eligible {
-                        Text("Entry \(entry.position): \(entry.reason)").font(.caption).foregroundStyle(.red)
+                        Text("Entry \(entry.position): \(entry.reason)").font(.caption).foregroundStyle(BoothBrand.error)
                     }
                 }
                 Text("ZIP contains ordered M3U8, CSV and a private verification manifest; no audio. Extract before importing into DJ software. This does not certify playback, cue writes or musical quality.")
@@ -4910,12 +4941,12 @@ struct NativeCrateExportView: View {
                     Text("Import this file from your DJ app. Audio stays at its original location; check track order and playback there.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                .padding(12).background(BoothBrand.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .padding(12).background(BoothBrand.tintSurface, in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityElement(children: .contain)
             }
 
             if !message.isEmpty { Text(message).font(.caption).textSelection(.enabled).accessibilityIdentifier("native-export-message") }
-            if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("native-export-error") }
+            if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundStyle(BoothBrand.error).textSelection(.enabled).accessibilityIdentifier("native-export-error") }
         }
         .onChange(of: crateId) { _ in resetChecks() }
         .onChange(of: revision) { _ in resetChecks() }
@@ -5107,7 +5138,7 @@ struct NativeEditRecoveryView: View {
                     }
                 }
                 .accessibilityIdentifier("native-retry-edit").disabled(controller.approvalBusy)
-                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error) }
             }
         }
     }
@@ -5200,7 +5231,7 @@ struct NativeCrateManager: View {
             } else if !loading && crates.isEmpty {
                 Text("Approve a planned set to create your first personal crate.").font(.subheadline).foregroundStyle(.secondary)
             }
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("native-edit-error") }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(BoothBrand.error).textSelection(.enabled).accessibilityIdentifier("native-edit-error") }
         }
         .onChange(of: name) { _ in review = nil }
         .onChange(of: order) { _ in review = nil }
@@ -5229,11 +5260,11 @@ struct NativeCrateManager: View {
                     catch { message = error.localizedDescription }
                 }
             }
-            .buttonStyle(.borderedProminent).tint(BoothBrand.buttonFill).foregroundStyle(.white).accessibilityIdentifier(undo ? "native-edit-confirm-undo" : "native-edit-approve")
+            .buttonStyle(.borderedProminent).tint(BoothBrand.cobalt).foregroundStyle(BoothBrand.onCobalt).accessibilityIdentifier(undo ? "native-edit-confirm-undo" : "native-edit-approve")
             .disabled(controller.approvalBusy || controller.hasPendingNativeOperation || controller.workflowJournal == nil)
             Button("Cancel review") { review = nil }
         }
-        .padding(12).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .padding(12).background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func loadAll() async {
@@ -5455,7 +5486,7 @@ struct NativeWorkspaceRecoveryView: View {
             if busy { ProgressView("Verifying private backup evidence…") }
             if !message.isEmpty { Text(message).font(.caption).textSelection(.enabled).accessibilityIdentifier("native-backup-message") }
         }
-        .padding(16).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .padding(16).modifier(StudioCard(radius: 12))
     }
 }
 
@@ -5716,7 +5747,7 @@ struct NativePlanningDetails: View {
                                 .accessibilityIdentifier("event-request-remove-\(index)")
                         }
                     }
-                } else { Text("Correct the existing request JSON before editing this list.").font(.caption).foregroundStyle(.orange) }
+                } else { Text("Correct the existing request JSON before editing this list.").font(.caption).foregroundStyle(BoothBrand.warningText) }
                 Divider()
                 Text("Ordered phases").font(.headline)
                 Text("Phase budgets must fit the overall target and hard constraints. Removing a phase is an explicit draft change; existing exact-file requirements stay in the remaining policy.")
@@ -5753,7 +5784,7 @@ struct NativePlanningDetails: View {
                                 .accessibilityIdentifier("phase-remove-\(index)")
                         }
                     }
-                } else { Text("Correct the existing phase JSON before editing phases.").font(.caption).foregroundStyle(.orange) }
+                } else { Text("Correct the existing phase JSON before editing phases.").font(.caption).foregroundStyle(BoothBrand.warningText) }
             }
         }
     }
@@ -5863,7 +5894,7 @@ struct NativeSupportView: View {
             .accessibilityIdentifier("native-support-save").disabled(busy)
             if !message.isEmpty { Text(message).font(.caption).textSelection(.enabled).accessibilityIdentifier("native-support-message") }
         }
-        .padding(16).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .padding(16).modifier(StudioCard(radius: 12))
     }
 }
 

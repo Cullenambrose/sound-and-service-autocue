@@ -15,6 +15,7 @@ struct BoothBuddyApp: App {
     var body: some Scene {
         WindowGroup("Booth Buddy") {
             RootView()
+                .tint(CobaltTheme.cobalt)
                 .environment(model)
                 .frame(minWidth: 960, minHeight: 620)
                 .task { await model.start() }
@@ -27,7 +28,7 @@ struct BoothBuddyApp: App {
             }
         }
         Settings {
-            SettingsView().environment(model).frame(width: 460)
+            SettingsView().tint(CobaltTheme.cobalt).environment(model).frame(width: 460)
         }
     }
 }

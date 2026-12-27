@@ -12,7 +12,8 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Your music library").font(.title2.weight(.semibold))
-                Text(model.librarySummary).foregroundStyle(.secondary)
+                CobaltStatusBadge(title: model.librarySummary, symbol: "music.note.list",
+                                  color: model.library.count > 0 ? CobaltTheme.ready : CobaltTheme.info)
                 Text("Booth Buddy only reads your library. It never moves, renames or retags files.")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -35,13 +36,15 @@ struct LibraryView: View {
                 if model.isLoadingLibrary { ProgressView().controlSize(.small); Text("Reading your library...") }
                 Spacer()
                 if model.library.count > 0 {
-                    Button("Clear") { model.clearLibrary() }.help("Forget the songs Booth Buddy has read. Your files are not touched.")
+                    Button("Clear") { model.clearLibrary() }.buttonStyle(CobaltSecondaryButtonStyle()).help("Forget the songs Booth Buddy has read. Your files are not touched.")
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.buttonStyle(CobaltPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
             }
         }
         .padding(28)
         .frame(width: 620)
+        .background(CobaltTheme.canvas)
+        .tint(CobaltTheme.cobalt)
     }
 
     private var seratoDetail: String {
@@ -56,14 +59,16 @@ struct LibraryView: View {
     private func sourceButton(_ title: String, detail: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 8) {
-                Image(systemName: symbol).font(.title).accessibilityHidden(true)
+                Image(systemName: symbol).font(.title).foregroundStyle(CobaltTheme.info)
+                    .padding(10).background(CobaltTheme.tintSurface, in: Circle()).accessibilityHidden(true)
                 Text(title).font(.headline)
                 Text(detail).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, minHeight: 110)
+            .modifier(CobaltCard(padding: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.plain)
     }
 
     private func pick(file: Bool) -> URL? {
@@ -97,7 +102,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .padding()
+        .background(CobaltTheme.canvas)
     }
 }
 #endif

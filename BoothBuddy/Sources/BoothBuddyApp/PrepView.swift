@@ -14,13 +14,18 @@ struct PrepView: View {
 
     var body: some View {
         List {
-            Section { header }
+            Section {
+                header.modifier(CobaltCard())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             ForEach(PrepSheet.Section.allCases, id: \.self) { section in
                 let entries = sheet.entries(in: section)
                 if !entries.isEmpty {
                     Section(section.title) {
                         ForEach(entries) { entry in
                             EntryRow(entry: entry, bookingID: event.bookingId, library: model.library)
+                                .listRowBackground(CobaltTheme.card)
                         }
                     }
                 }
@@ -31,6 +36,8 @@ struct PrepView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(CobaltTheme.canvas)
         .navigationTitle(event.displayTitle)
     }
 
@@ -52,7 +59,7 @@ struct PrepView: View {
                     .font(.callout.weight(.medium))
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                    .background(CobaltTheme.warning.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityLabel(change)
             } else if let last = event.lastPrep {
                 Label("Last prep: \(last.summary).", systemImage: "checkmark.circle")
@@ -73,7 +80,7 @@ struct PrepView: View {
                 } label: {
                     Label("Send to Serato", systemImage: "square.stack.3d.down.right")
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(CobaltPrimaryButtonStyle()).controlSize(.large)
                 .disabled(!event.canWriteCrates || sheet.exportOrder.isEmpty || busy)
                 .help("Writes crates under Booth Buddy in Serato. Your other crates and your library are not changed.")
 
@@ -85,13 +92,12 @@ struct PrepView: View {
                 } label: {
                     Label("Save a File", systemImage: "square.and.arrow.down")
                 }
-                .controlSize(.large).fixedSize()
+                .menuStyle(.button).buttonStyle(CobaltSecondaryButtonStyle()).fixedSize()
                 .disabled(busy)
 
                 if busy { ProgressView().controlSize(.small) }
             }
         }
-        .padding(.vertical, 8)
     }
 
     @ViewBuilder private var readinessLine: some View {
@@ -104,6 +110,7 @@ struct PrepView: View {
                 ProgressView(value: Double(r.found), total: Double(r.total)) {
                     Text("\(r.found) of \(r.total) songs found in your library")
                 }
+                .tint(CobaltTheme.cobalt)
                 .accessibilityValue("\(r.found) of \(r.total)")
             }
             if missing > 0 { Text(missing == 1 ? "1 song to get before the gig." : "\(missing) songs to get before the gig.").font(.callout) }
@@ -160,12 +167,10 @@ struct EntryRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol.name).foregroundStyle(symbol.color).font(.title3)
-                .frame(width: 24).accessibilityLabel(symbol.label)
             VStack(alignment: .leading, spacing: 3) {
                 if let moment = entry.moment {
                     Text([moment.time, moment.title].compactMap { $0 }.joined(separator: "  "))
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .font(.caption.weight(.semibold)).foregroundStyle(CobaltTheme.actionText)
                 }
                 if let song = entry.song {
                     Text(song.title).font(.body.weight(.medium))
@@ -176,9 +181,13 @@ struct EntryRow: View {
                 detail
             }
             Spacer()
-            if entry.section != .doNotPlay, entry.song != nil { chooser }
+            VStack(alignment: .trailing, spacing: 6) {
+                CobaltStatusBadge(title: symbol.label, symbol: symbol.name, color: symbol.color)
+                    .accessibilityLabel(symbol.label)
+                if entry.section != .doNotPlay, entry.song != nil { chooser }
+            }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 7)
     }
 
     @ViewBuilder private var detail: some View {
@@ -192,27 +201,27 @@ struct EntryRow: View {
             if entry.section == .doNotPlay {
                 Text(alternatives.isEmpty ? "In your library: \(choice.fileName). Kept out of the crates."
                                           : "\(alternatives.count + 1) files in your library. Kept out of the crates.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(CobaltTheme.warningText)
             } else {
                 Text(choice.fileName).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 ForEach(warnings, id: \.self) { warning in
-                    Text(warning.message).font(.caption).foregroundStyle(.orange)
+                    Text(warning.message).font(.caption).foregroundStyle(CobaltTheme.warningText)
                 }
             }
         case .maybe(let candidates):
             Text(candidates.count == 1 ? "A close match is in your library. Check it and pick it if it's right."
                                        : "\(candidates.count) close matches are in your library. Pick the right one.")
-                .font(.caption).foregroundStyle(.orange)
+                .font(.caption).foregroundStyle(CobaltTheme.warningText)
         case .missing:
             if entry.section == .doNotPlay {
                 Text("Not in your library.").font(.caption).foregroundStyle(.secondary)
             } else if entry.song != nil {
-                Text("Not in your library yet.").font(.caption).foregroundStyle(.red)
+                Text("Not in your library yet.").font(.caption).foregroundStyle(CobaltTheme.error)
             }
         }
         if entry.conflictsWithDoNotPlay {
             Text("This song is also on the do-not-play list. Booth Buddy leaves it out until you check with the client.")
-                .font(.caption).foregroundStyle(.red)
+                .font(.caption).foregroundStyle(CobaltTheme.error)
         }
         if let notes = entry.song?.notes ?? entry.moment?.notes, !notes.isEmpty {
             Text(notes).font(.caption).foregroundStyle(.secondary)
@@ -235,7 +244,7 @@ struct EntryRow: View {
         } label: {
             Text(entry.outcome.isFound ? "Change" : "Pick")
         }
-        .menuStyle(.button).buttonStyle(.borderless).fixedSize()
+        .menuStyle(.button).buttonStyle(CobaltSecondaryButtonStyle()).fixedSize()
         .accessibilityLabel(entry.outcome.isFound ? "Change file" : "Pick a file")
     }
 
@@ -272,14 +281,14 @@ struct EntryRow: View {
 
     private var symbol: (name: String, color: Color, label: String) {
         if entry.section == .doNotPlay {
-            return entry.outcome.isFound ? ("nosign", .orange, "Do not play, in your library") : ("nosign", .secondary, "Do not play")
+            return entry.outcome.isFound ? ("nosign", CobaltTheme.warning, "Do not play, in your library") : ("nosign", CobaltTheme.info, "Do not play")
         }
-        if entry.conflictsWithDoNotPlay { return ("exclamationmark.triangle.fill", .red, "Conflicts with do not play") }
+        if entry.conflictsWithDoNotPlay { return ("exclamationmark.triangle.fill", CobaltTheme.error, "Conflicts with do not play") }
         switch entry.outcome {
         case .found(_, _, let warnings):
-            return warnings.isEmpty ? ("checkmark.circle.fill", .green, "Found") : ("checkmark.circle", .orange, "Found, check it")
-        case .maybe: return ("questionmark.circle.fill", .orange, "Close match")
-        case .missing: return entry.song == nil ? ("circle.dashed", .secondary, "No song yet") : ("xmark.circle.fill", .red, "Missing")
+            return warnings.isEmpty ? ("checkmark.circle.fill", CobaltTheme.ready, "Found") : ("checkmark.circle", CobaltTheme.warning, "Found, check it")
+        case .maybe: return ("questionmark.circle.fill", CobaltTheme.warning, "Close match")
+        case .missing: return entry.song == nil ? ("circle.dashed", CobaltTheme.info, "No song yet") : ("xmark.circle.fill", CobaltTheme.error, "Missing")
         }
     }
 }
