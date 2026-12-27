@@ -6,6 +6,8 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 import json
 import math
+from random import Random
+from time import perf_counter
 
 from library.matcher import MatchConfig, extract_version_tags, rank_candidates
 
@@ -243,19 +245,136 @@ def _ordered_blocks(primary, groups, policy):
     return blocks
 
 
+# Fixed work per alternative keeps normal runs reproducible. Leave headroom for
+# two passes (initial and grouped) and for rebuilding the public evidence.
+_POLISH_STEPS = 384
+_POLISH_SECONDS = 0.042
+
+
+def _move(path, left, right, kind):
+    """Permute an inclusive interval. Signed lengths relocate either end."""
+    if kind == "swap":
+        return path[:left] + (path[right],) + path[left + 1:right] + (path[left],) + path[right + 1:]
+    segment = path[left:right + 1]
+    if kind == "reverse":
+        segment = segment[::-1]
+    else:
+        segment = segment[kind:] + segment[:kind]
+    return path[:left] + segment + path[right + 1:]
+
+
+def _proposal(rng, runs, step):
+    start, stop = rng.choice(runs)
+    left = rng.randrange(start, stop - 1)
+    right = rng.randrange(left + 1, stop)
+    kind = step % 4
+    if kind == 0:
+        return left, left + 1, "swap"
+    if kind == 1:
+        return left, right, "swap"
+    if kind == 2:
+        return left, right, "reverse"
+    return left, right, rng.choice((-1, 1)) * rng.randint(1, min(3, right - left))
+
+
+def _polish(states, pins, block_starts, edge, seed, playback_ok=None):
+    """Search permutations only within unpinned runs of a phase and mini-set."""
+    if not any(len(state.path) >= 20 for state in states):
+        return states
+    deadline = perf_counter() + _POLISH_SECONDS
+    results = []
+    for rank, state in enumerate(states):
+        n = len(state.path)
+        boundaries = sorted({0, n, *state.phase_ends, *block_starts, *pins,
+                             *(pos + 1 for pos in pins)})
+        runs = [(a, b) for a, b in zip(boundaries, boundaries[1:]) if b - a >= 2]
+        if n < 20 or not runs:
+            results.append(state)
+            continue
+        rng = Random(seed + rank)
+        stages = [bisect_right(state.phase_ends, i) for i in range(n)]
+
+        def evaluate(path):
+            # Directed edges, including the successor of a moved segment. Add
+            # left-to-right exactly like the beam (even for floating point ties).
+            items = []
+            points = 0.0
+            previous = None
+            for pos, index in enumerate(path):
+                item = edge(stages[pos], None if pos in block_starts else previous, index)
+                items.append(item)
+                points += item[0]
+                previous = index
+            return points, items
+
+        def with_handoffs(path, items):
+            return sum(edge(stages[i], path[i - 1], index)[0]
+                       if i and i in block_starts else items[i][0]
+                       for i, index in enumerate(path))
+
+        # Keep each grouped result in its original rank. Its published score
+        # includes handoffs and can rank differently from the independent beam.
+        reserved = {other.path for other in results + states[rank + 1:]} if block_starts else set()
+        current = best = state
+        floor = with_handoffs(state.path, evaluate(state.path)[1]) if block_starts else None
+        # The beam often leaves a difficult final track. Try inserting each
+        # run's tail at every earlier slot during the greedy half.
+        insertions = [(i, stop - 1) for start, stop in runs for i in range(start, stop - 1)]
+        for step in range(_POLISH_STEPS):
+            if perf_counter() >= deadline:
+                # Never publish a timing-dependent prefix of the search.
+                return states
+            if step == _POLISH_STEPS // 2:
+                current = best
+            if step >= _POLISH_STEPS // 2 and insertions:
+                left, right = insertions.pop()
+                move = -1
+            else:
+                left, right, move = _proposal(rng, runs, step)
+            path = _move(current.path, left, right, move)
+            if playback_ok and not playback_ok(current.path, path, left, right):
+                continue
+            points, items = evaluate(path)
+            gain = points - current.score
+            # Cool from two score points, then descend greedily from the incumbent.
+            temperature = 2 - 4 * step / _POLISH_STEPS
+            if gain < 0 and (temperature <= 0 or rng.random() >= math.exp(gain / temperature)):
+                continue
+            current = replace(state, path=path, score=points,
+                              reasons=tuple(item[1] for item in items),
+                              score_terms=tuple(item[2] for item in items))
+            if (points >= best.score and path not in reserved
+                    and (floor is None or with_handoffs(path, items) >= floor)):
+                best = current
+        results.append(best)
+    if block_starts:
+        return results
+    # A shared optimum should not displace other distinct beam orders.
+    unique = {}
+    for candidate in results + states:
+        if candidate.path not in unique or candidate.score > unique[candidate.path].score:
+            unique[candidate.path] = candidate
+    return list(unique.values())
+
+
 def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
              curated_playlist_next=None, play_if_possible_ids=(), ai_mini_sets=False,
-             vibe_notes="", caller=None, cache_dir=None, spend_cap=None):
+             vibe_notes="", caller=None, cache_dir=None, spend_cap=None, polish_seed=0):
     """Freeze the primary selection and phase membership before optional clustering.
 
+    For orders of 20 or more tracks, polish_seed selects a reproducible local
+    search stream per alternative without changing the serialized policy.
     A second bounded beam harmonizes each block independently, retaining the normal
     feasibility checks, including reviewed overlaps. Any failure keeps the original plan.
     """
+    if type(polish_seed) is not int:
+        raise ValueError("polish_seed must be an integer")
     if type(ai_mini_sets) is not bool:
         raise ValueError("ai_mini_sets must be boolean")
     if not isinstance(vibe_notes, str) or len(vibe_notes) > 500:
         raise ValueError("vibe_notes must be text of at most 500 characters")
-    options = dict(playback=playback, curated_playlist_support=curated_playlist_support,
+    options = dict(polish_seed=polish_seed, playback=playback,
+                   curated_playlist_support=curated_playlist_support,
                    curated_playlist_next=curated_playlist_next,
                    play_if_possible_ids=tuple(play_if_possible_ids) if ai_mini_sets else play_if_possible_ids)
     baseline = _plan_set(tracks, policy, **options)
@@ -301,10 +420,10 @@ def plan_set(tracks, policy, *, playback=None, curated_playlist_support=None,
 
 
 def _plan_set(tracks, policy, *, playback, curated_playlist_support, curated_playlist_next,
-              play_if_possible_ids, blocks=None, fixed_ends=()):
+              play_if_possible_ids, polish_seed, blocks=None, fixed_ends=()):
     """Return feasible exact-file alternatives, or explicit conflict/search evidence.
 
-    No event interpretation, filesystem access, clock, random source, or writes.
+    No event interpretation, filesystem access, global RNG, or writes.
     The caller must prefilter event scope and song-level/event prohibitions.
     Optional playback timing is accepted only from explicit reviewed windows.
     """
@@ -564,6 +683,15 @@ def _plan_set(tracks, policy, *, playback, curated_playlist_support, curated_pla
     beam_width = min(BEAM_WIDTH, max(1, MAX_EXPANSIONS // max(1, horizon_choices)))
     diagnostics["limits"]["beam_width"] = beam_width
     score_cache = {}
+
+    def edge(phase_index, previous, index):
+        key = (phase_index, previous, index)
+        if key not in score_cache:
+            score_cache[key] = score(
+                candidates[index], candidates[previous] if previous is not None else None,
+                phase_index)
+        return score_cache[key]
+
     found = {}
     beam = [_State((), frozenset(), Fraction(0), 0.0, ())]
     budget_exhausted = False
@@ -642,12 +770,7 @@ def _plan_set(tracks, policy, *, playback, curated_playlist_support, curated_pla
                 # Keep the incoming pivot out of the independent block optimization.
                 if position in block_starts:
                     previous = None
-                cache_key = (phase_index, previous, index)
-                if cache_key not in score_cache:
-                    score_cache[cache_key] = score(
-                        candidates[index], candidates[previous] if previous is not None else None,
-                        phase_index)
-                points, reasons, score_terms = score_cache[cache_key]
+                points, reasons, score_terms = edge(phase_index, previous, index)
                 child = _State(path, state.used | {identities[index]}, duration,
                                state.score + points, state.reasons + (reasons,),
                                phase_index, local_duration, phase_ends,
@@ -677,8 +800,32 @@ def _plan_set(tracks, policy, *, playback, curated_playlist_support, curated_pla
         if not beam:
             break
 
+    def overlap_at(path, i):
+        pair = (candidates[path[i]]["id"], candidates[path[i + 1]]["id"])
+        return playback_overlaps.get(pair)
+
+    def playback_ok(old, new, left, right):
+        # Preserve each slot's exact outgoing overlap, hence every phase total.
+        # A moved file must still accommodate both of its incident overlaps.
+        incoming = Fraction(0)
+        for i in range(max(0, left - 1), right + 1):
+            outgoing = Fraction(0)
+            if i + 1 < len(new):
+                outgoing = overlap_at(new, i)
+                if outgoing != overlap_at(old, i):
+                    return False
+            if incoming + outgoing > durations[new[i]]:
+                return False
+            incoming = outgoing
+        return True
+
+    states = _polish(sorted(found.values(), key=order), pins, block_starts, edge,
+                     polish_seed, playback_ok if playback_enabled else None)
     alternatives = []
-    for state in sorted(found.values(), key=order):
+    if not blocks:
+        # Stable ties prefer the independently seeded searches over their backups.
+        states.sort(key=lambda state: (abs(state.duration - target), -state.score))
+    for state in states[:MAX_ALTERNATIVES]:
         chosen = [candidates[index] for index in state.path]
         full_file_duration = sum((_duration(record) for record in chosen), Fraction(0))
         planned_duration = sum((planning_duration(record) for record in chosen), Fraction(0))
