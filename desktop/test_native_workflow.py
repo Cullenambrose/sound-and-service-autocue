@@ -29,6 +29,7 @@ class NativePlaylistVerificationTests(unittest.TestCase):
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.root = Path(cls.temporary.name)
         source = Path(__file__).with_name("StudioApp.swift").read_text()
+        harmonizer = source[:source.index("#if !HARMONIZER_ONLY")]
         models = source[source.index("// Native models"):source.index("struct CrateSummary:")]
         verifier = source[source.index("enum NativePlaylistZIP {"):source.index("struct NativePlanApprovalView:")]
         harness = '''
@@ -178,7 +179,7 @@ do {
 } catch { print(error.localizedDescription); exit(1) }
 '''
         swift = cls.root / "main.swift"
-        swift.write_text("import Foundation\nimport CryptoKit\n" + models + verifier + harness)
+        swift.write_text(harmonizer + "import CryptoKit\n" + models + verifier + harness)
         cls.binary = cls.root / "verify"
         built = subprocess.run(["xcrun", "swiftc", "-module-cache-path", str(cls.root / "modules"),
                                 str(swift), "-o", str(cls.binary)], capture_output=True, text=True, timeout=120)
