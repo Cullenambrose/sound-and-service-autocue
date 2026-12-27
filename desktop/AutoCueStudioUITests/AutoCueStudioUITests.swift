@@ -188,16 +188,39 @@ final class AutoCueStudioUITests: XCTestCase {
             }
         }
 
+        func replacePolicy(with text: String) {
+            // The newly revealed TextEditor can be hittable before it becomes first responder.
+            let focused = NSPredicate(format: "hasKeyboardFocus == true")
+            let matches = NSPredicate(format: "value == %@", text)
+            for attempt in 0..<3 {
+                app.activate()
+                if attempt == 0 {
+                    policy.click()
+                } else {
+                    reveal(policy, in: app)
+                    policy.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+                }
+                let focus = XCTNSPredicateExpectation(predicate: focused, object: policy)
+                guard XCTWaiter.wait(for: [focus], timeout: 2) == .completed else { continue }
+                policy.typeKey("a", modifierFlags: .command)
+                guard focused.evaluate(with: policy) else { continue }
+                policy.typeText(text)
+                let updated = XCTNSPredicateExpectation(predicate: matches, object: policy)
+                if XCTWaiter.wait(for: [updated], timeout: 2) == .completed { return }
+            }
+            XCTFail("Could not set planner policy to \(text) after 3 attempts. \(policy.debugDescription)")
+        }
+
         clickWhenReady(app.buttons["sidebar-planning"])
         openPolicy()
-        replaceText(policy, with: "{")
+        replacePolicy(with: "{")
         reveal(app.staticTexts["Event data and planner policy must each be a valid JSON object."], in: app)
         reveal(generate, in: app)
         XCTAssertTrue(generate.wait(for: \.isEnabled, toEqual: false, timeout: 15))
 
         clickWhenReady(app.buttons["detailed-workspace-toggle"])
         openPolicy(expected: "{")
-        replaceText(policy, with: "{}")
+        replacePolicy(with: "{}")
         reveal(generate, in: app)
         XCTAssertTrue(generate.wait(for: \.isEnabled, toEqual: true, timeout: 15))
 
