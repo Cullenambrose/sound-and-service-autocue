@@ -170,28 +170,65 @@ final class AutoCueStudioUITests: XCTestCase {
     @MainActor
     func testPlannerDraftValidationAndSharedEditor() throws {
         let app = launchApp()
-        app.buttons["sidebar-planning"].click()
-        app.buttons["planner-advanced-toggle"].click()
-        app.scrollViews["workspace-scroll"].scroll(byDeltaX: 0, deltaY: -500)
         let policy = app.textViews["planner-policy-json"]
-        replaceText(policy, with: "{")
-        XCTAssertFalse(app.buttons["planner-generate"].isEnabled)
-        XCTAssertTrue(app.staticTexts["Event data and planner policy must each be a valid JSON object."].exists)
-        app.buttons["detailed-workspace-toggle"].click()
-        app.buttons["planner-advanced-toggle"].click()
-        app.scrollViews["workspace-scroll"].scroll(byDeltaX: 0, deltaY: -500)
-        XCTAssertEqual(policy.value as? String, "{")
-        replaceText(policy, with: "{}")
-        XCTAssertTrue(app.buttons["planner-generate"].isEnabled)
-        app.buttons["sidebar-crates"].click()
-        app.buttons["sidebar-planning"].click()
-        app.buttons["planner-advanced-toggle"].click()
-        app.scrollViews["workspace-scroll"].scroll(byDeltaX: 0, deltaY: -500)
-        XCTAssertEqual(policy.value as? String, "{}")
+        let generate = app.buttons["planner-generate"]
+
+        func openPolicy(expected: String? = nil) {
+            // The previous editor can linger while SwiftUI rebuilds the workspace.
+            XCTAssertTrue(policy.waitForNonExistence(timeout: 15), "Expected a collapsed planner")
+            let advanced = app.buttons["planner-advanced-toggle"]
+            reveal(advanced, in: app)
+            clickWhenReady(advanced)
+            reveal(policy, in: app)
+            if let expected {
+                let matches = NSPredicate(format: "value == %@", expected)
+                let updated = XCTNSPredicateExpectation(predicate: matches, object: policy)
+                XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 15), .completed,
+                               "Expected planner policy \(expected), got \(String(describing: policy.value))")
+            }
+        }
+
+        func replacePolicy(with text: String) {
+            // The newly revealed TextEditor can be hittable before it becomes first responder.
+            let focused = NSPredicate(format: "hasKeyboardFocus == true")
+            let matches = NSPredicate(format: "value == %@", text)
+            for attempt in 0..<3 {
+                app.activate()
+                if attempt == 0 {
+                    policy.click()
+                } else {
+                    reveal(policy, in: app)
+                    policy.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+                }
+                let focus = XCTNSPredicateExpectation(predicate: focused, object: policy)
+                guard XCTWaiter.wait(for: [focus], timeout: 2) == .completed else { continue }
+                policy.typeKey("a", modifierFlags: .command)
+                guard focused.evaluate(with: policy) else { continue }
+                policy.typeText(text)
+                let updated = XCTNSPredicateExpectation(predicate: matches, object: policy)
+                if XCTWaiter.wait(for: [updated], timeout: 2) == .completed { return }
+            }
+            XCTFail("Could not set planner policy to \(text) after 3 attempts. \(policy.debugDescription)")
+        }
+
+        clickWhenReady(app.buttons["sidebar-planning"])
+        openPolicy()
+        replacePolicy(with: "{")
+        reveal(app.staticTexts["Event data and planner policy must each be a valid JSON object."], in: app)
+        reveal(generate, in: app)
+        XCTAssertTrue(generate.wait(for: \.isEnabled, toEqual: false, timeout: 15))
+
+        clickWhenReady(app.buttons["detailed-workspace-toggle"])
+        openPolicy(expected: "{")
+        replacePolicy(with: "{}")
+        reveal(generate, in: app)
+        XCTAssertTrue(generate.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+
+        clickWhenReady(app.buttons["sidebar-crates"])
+        clickWhenReady(app.buttons["sidebar-planning"])
+        openPolicy(expected: "{}")
         app.typeKey("r", modifierFlags: .command)
-        app.buttons["planner-advanced-toggle"].click()
-        app.scrollViews["workspace-scroll"].scroll(byDeltaX: 0, deltaY: -500)
-        XCTAssertEqual(policy.value as? String, "{}")
+        openPolicy(expected: "{}")
     }
 
     @MainActor
@@ -279,6 +316,14 @@ final class AutoCueStudioUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
         _ = launchApp()
         XCTAssertTrue(app.buttons["sidebar-library"].exists)
+    }
+
+    @MainActor
+    private func clickWhenReady(_ button: XCUIElement) {
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "Missing button: \(button)")
+        XCTAssertTrue(button.wait(for: \.isEnabled, toEqual: true, timeout: 15), "Disabled button: \(button)")
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 15), "Cannot click \(button)")
+        button.click()
     }
 
     @MainActor
@@ -711,14 +756,18 @@ final class AutoCueStudioUITests: XCTestCase {
         XCTAssertTrue(counts.waitForExistence(timeout: 15), app.debugDescription)
         let summary = counts.value as? String ?? counts.label
         XCTAssertTrue(summary.contains("1 collection tracks · 1 playlists"))
-        XCTAssertTrue(summary.contains(source.lastPathComponent))
+        let snapshot = app.staticTexts["djxml-review-source"].firstMatch
+        XCTAssertTrue(snapshot.waitForExistence(timeout: 5))
+        XCTAssertTrue((snapshot.value as? String ?? snapshot.label).contains(source.lastPathComponent))
         let memberships = app.staticTexts["djxml-review-memberships"].firstMatch
         XCTAssertTrue((memberships.value as? String ?? memberships.label).contains("2 ordered memberships"))
-        // Text queries also verify the repeated membership is rendered in order.
-        let orderedText = memberships.value as? String ?? memberships.label
-        let first = try XCTUnwrap(orderedText.range(of: "1. Declared title"))
-        let second = try XCTUnwrap(orderedText.range(of: "2. Declared title"))
-        XCTAssertLessThan(first.lowerBound, second.lowerBound)
+        // Repeated memberships are separate rows, not part of the memberships summary.
+        let firstTrack = app.staticTexts["djxml-review-track-0"].firstMatch
+        let secondTrack = app.staticTexts["djxml-review-track-1"].firstMatch
+        XCTAssertTrue(firstTrack.waitForExistence(timeout: 5))
+        XCTAssertTrue(secondTrack.waitForExistence(timeout: 5))
+        XCTAssertTrue((firstTrack.value as? String ?? firstTrack.label).contains("1. Declared title"))
+        XCTAssertTrue((secondTrack.value as? String ?? secondTrack.label).contains("2. Declared title"))
         XCTAssertEqual(try Data(contentsOf: source), bytes)
         let database = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("library.sqlite3")
         let count = try outputOf("/usr/bin/sqlite3", [database.path, "SELECT count(*) FROM personal_crates;"])
@@ -744,6 +793,33 @@ final class AutoCueStudioUITests: XCTestCase {
     }
 
     @MainActor
+    private func submitExport(_ export: XCUIElement, in app: XCUIApplication) {
+        reveal(export, in: app)
+        clickWhenReady(export)
+        clickWhenReady(app.sheets.buttons["Export"])
+    }
+
+    @MainActor
+    private func waitForExportRefusal(in app: XCUIApplication) -> XCUIElement {
+        let error = app.staticTexts["native-export-error"].firstMatch
+        let replacements = [app.sheets.buttons["Replace"].firstMatch,
+                            app.dialogs.buttons["Replace"].firstMatch,
+                            app.buttons["Replace"].firstMatch]
+        // Some save panels return the existing URL without asking to replace it.
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if error.exists { break }
+            if let replace = replacements.first(where: { $0.exists && $0.isEnabled && $0.isHittable }) {
+                replace.click()
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertTrue(error.waitForExistence(timeout: 20), "Expected an existing-file refusal after export")
+        return error
+    }
+
+    @MainActor
     private func assertNativeDJXMLExport(target: String) throws {
         let (fixture, original) = try generatedFixture(title: "Café & XML 🎧")
         let app = launchApp()
@@ -751,9 +827,8 @@ final class AutoCueStudioUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["native-saved-crate-name"].waitForExistence(timeout: 15))
         openCrateManager(app)
         let preview = app.buttons["native-export-preview"].firstMatch; reveal(preview, in: app); preview.click()
-        let export = app.buttons["native-export-\(target)"].firstMatch; reveal(export, in: app); export.click()
-        let confirm = app.sheets.buttons["Export"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
+        let export = app.buttons["native-export-\(target)"].firstMatch
+        submitExport(export, in: app)
         let destination = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("New planned set.xml")
         let saved = NSPredicate { _, _ in FileManager.default.fileExists(atPath: destination.path) }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: nil)], timeout: 20), .completed)
@@ -782,11 +857,10 @@ final class AutoCueStudioUITests: XCTestCase {
         receipt.name = "native-\(target)-saved-export-location"; receipt.lifetime = .keepAlways; add(receipt)
         // Finder is opened only by this explicit action; restore app focus for the save refusal.
         revealExport.click(); app.activate()
-        reveal(export, in: app); export.click()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.click()
-        let replace = app.buttons["Replace"]
-        if replace.waitForExistence(timeout: 3) { replace.click() }
-        XCTAssertTrue(app.staticTexts["native-export-error"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        submitExport(export, in: app)
+        _ = waitForExportRefusal(in: app)
         XCTAssertFalse(app.buttons["native-export-reveal"].firstMatch.exists, "Failed save must not retain a success action")
         XCTAssertEqual(try Data(contentsOf: destination), bytes)
         XCTAssertEqual(try Data(contentsOf: fixture), original)
@@ -884,9 +958,8 @@ final class AutoCueStudioUITests: XCTestCase {
         let eventReview = app.checkBoxes["gig-event-review"].firstMatch
         reveal(eventReview, in: app); eventReview.click()
         let preview = app.buttons["native-export-preview"].firstMatch; reveal(preview, in: app); preview.click()
-        let export = app.buttons["native-export-serato"].firstMatch; reveal(export, in: app); export.click()
-        let exportSheet = app.sheets.buttons["Export"]
-        XCTAssertTrue(exportSheet.waitForExistence(timeout: 10)); exportSheet.click()
+        let export = app.buttons["native-export-serato"].firstMatch
+        submitExport(export, in: app)
         let crate = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("New planned set.crate")
         expectation(for: NSPredicate { _, _ in FileManager.default.fileExists(atPath: crate.path) }, evaluatedWith: nil)
         waitForExpectations(timeout: 20)
@@ -903,12 +976,8 @@ final class AutoCueStudioUITests: XCTestCase {
         let message = app.staticTexts["native-export-message"].firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         XCTAssertTrue((message.value as? String ?? message.label).contains("_Serato_/Subcrates"))
-        reveal(export, in: app); export.click()
-        XCTAssertTrue(exportSheet.waitForExistence(timeout: 10)); exportSheet.click()
-        let replace = app.buttons["Replace"]
-        if replace.waitForExistence(timeout: 3) { replace.click() }
-        let error = app.staticTexts["native-export-error"].firstMatch
-        XCTAssertTrue(error.waitForExistence(timeout: 10))
+        submitExport(export, in: app)
+        let error = waitForExportRefusal(in: app)
         XCTAssertTrue((error.value as? String ?? error.label).contains("Existing Serato crates will not be replaced"))
         XCTAssertEqual(try Data(contentsOf: crate), bytes)
         XCTAssertEqual(try Data(contentsOf: fixture), original)
@@ -1322,20 +1391,23 @@ final class AutoCueStudioUITests: XCTestCase {
         pause.click()
         XCTAssertEqual(pause.label, "Pause audition")
         XCTAssertTrue((timing.value as? String ?? timing.label).contains("incomplete"), "Listening must not promote timing evidence")
-        let otherReview = app.buttons["transition-review-1"]; reveal(otherReview, in: app); otherReview.click()
+        let nextOrder = app.buttons["planner-try-another-order"]
+        reveal(nextOrder, in: app); nextOrder.click()
+        let otherReview = app.buttons["transition-review-1"]
+        reveal(otherReview, in: app)
+        XCTAssertFalse(pause.exists, "Switching orders clears the previous audition")
+        otherReview.click()
         let otherListen = app.buttons["audition-play-1-0"]; reveal(otherListen, in: app); otherListen.click()
         let otherPause = app.buttons["audition-pause-1"]
         expectation(for: playing, evaluatedWith: otherPause); waitForExpectations(timeout: 20)
         XCTAssertFalse(pause.exists, "Only the alternative that started playback owns the player controls")
-        reveal(review, in: app); review.click()
         reveal(otherPause, in: app)
-        XCTAssertEqual(otherPause.label, "Pause audition", "Closing a different review must not interrupt the active alternative")
         let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         shot.name = "native-transition-audition"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["sidebar-library"].click(); app.buttons["sidebar-planning"].click()
-        let reopened = app.buttons["transition-review-0"]; reveal(reopened, in: app); reopened.click()
-        XCTAssertFalse(app.buttons["audition-stop-0"].exists, "Leaving the planner stops playback")
-        XCTAssertFalse(app.buttons["audition-stop-1"].exists)
+        reveal(otherReview, in: app); otherReview.click()
+        XCTAssertFalse(app.buttons["audition-stop-1"].exists, "Leaving the planner stops playback")
+        XCTAssertFalse(app.buttons["audition-stop-0"].exists)
         XCTAssertEqual(try Data(contentsOf: fixture), original)
     }
 

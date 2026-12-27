@@ -34,7 +34,7 @@ Task {
 RunLoop.main.run()
 '''
         swift = cls.root / "main.swift"
-        swift.write_text("import CryptoKit\n" + harmonizer + models + transport + harness)
+        swift.write_text(harmonizer + "import CryptoKit\n" + models + transport + harness)
         cls.binary = cls.root / "download"
         result = subprocess.run(["xcrun", "swiftc", "-module-cache-path", str(cls.root / "modules"), str(swift), "-o", str(cls.binary)], capture_output=True, text=True, timeout=120)
         if result.returncode:

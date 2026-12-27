@@ -2,13 +2,15 @@ import XCTest
 @testable import PrepCore
 
 final class SetlistHarmonizerTests: XCTestCase {
-    func testDefaultsAndAdvancedPrecedence() {
+    func testDefaultsAndAdvancedPrecedence() throws {
         XCTAssertTrue(HarmonizeSettings().merging(into: [:]).isEmpty)
-        let advanced: [String: Any] = ["target_minutes": 9, "max_bpm_jump": 4,
+        let advanced: [String: AnyHashable] = ["target_minutes": 9, "max_bpm_jump": 4,
                                        "harmonic_mode": "safe", "tempo_direction": "descending"]
-        XCTAssertTrue(NSDictionary(dictionary: advanced).isEqual(to: HarmonizeSettings().merging(into: advanced)))
+        let defaults = HarmonizeSettings().merging(into: advanced)
+        XCTAssertEqual(try XCTUnwrap(defaults as? [String: AnyHashable]), advanced)
         let settings = HarmonizeSettings(balance: 0, mode: "bold", direction: "phase_arc", maxJump: 3)
         let merged = settings.merging(into: advanced)
+        XCTAssertEqual(Set(merged.keys), Set(advanced.keys).union(["bpm_key_balance"]))
         XCTAssertEqual(merged["target_minutes"] as? Int, 9)
         XCTAssertEqual(merged["bpm_key_balance"] as? Double, 0)
         XCTAssertEqual(merged["harmonic_mode"] as? String, "bold")

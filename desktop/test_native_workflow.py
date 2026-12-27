@@ -179,7 +179,7 @@ do {
 } catch { print(error.localizedDescription); exit(1) }
 '''
         swift = cls.root / "main.swift"
-        swift.write_text("import CryptoKit\n" + harmonizer + models + verifier + harness)
+        swift.write_text(harmonizer + "import CryptoKit\n" + models + verifier + harness)
         cls.binary = cls.root / "verify"
         built = subprocess.run(["xcrun", "swiftc", "-module-cache-path", str(cls.root / "modules"),
                                 str(swift), "-o", str(cls.binary)], capture_output=True, text=True, timeout=120)
