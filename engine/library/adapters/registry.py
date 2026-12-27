@@ -17,7 +17,7 @@ def get_adapter(name: str) -> Optional[DJSoftwareAdapter]:
     """Get an adapter instance by name.
     
     Args:
-        name: Adapter name (e.g., 'serato', 'rekordbox').
+        name: Adapter name (e.g., 'serato', 'rekordbox', 'djay').
         
     Returns:
         Adapter instance or None if not found.

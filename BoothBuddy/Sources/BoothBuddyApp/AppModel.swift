@@ -31,6 +31,9 @@ final class AppModel {
     // Library
     var library = LibraryIndex([])
     var librarySummary: String = "No library loaded yet"
+    var masterMusic = UserDefaults.standard.url(forKey: "masterMusic") ?? DjayProLibraryReader.defaultFolder
+    var djayVerification: (matched: Int, missing: Int, source: String)?
+    var djayExports: [String: DjayProExporter.Report] = [:]
     var isLoadingLibrary = false
 
     // Prep lists, kept so the DJ's file choices survive a refresh.
@@ -140,6 +143,7 @@ final class AppModel {
     func sheet(for bookingID: String) -> PrepSheet? { sheets[bookingID] }
 
     private func rebuildSheets() {
+        djayExports.removeAll()
         var rebuilt: [String: PrepSheet] = [:]
         let byPath = Dictionary(library.tracks.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
         for event in events {
@@ -153,6 +157,7 @@ final class AppModel {
     }
 
     func choose(_ track: LibraryTrack, entryID: String, bookingID: String) {
+        djayExports[bookingID] = nil
         choices[bookingID, default: [:]][entryID] = track.path
         sheets[bookingID]?.choose(track, for: entryID)
     }
@@ -179,6 +184,7 @@ final class AppModel {
         let names = sources.map { source -> String in
             switch source {
             case .serato: return "Serato"
+            case .djayPro: return "djay Pro"
             case .rekordbox: return "rekordbox"
             case .folder: return "folders"
             case .appleMusic: return "Music"
@@ -237,7 +243,31 @@ final class AppModel {
         }
     }
 
+    func loadDjay(folder: URL, playlist: URL? = nil) async {
+        guard !isLoadingLibrary else { return }
+        isLoadingLibrary = true
+        djayVerification = nil
+        defer { isLoadingLibrary = false }
+        do {
+            let (tracks, missing) = try await Task.detached(priority: .userInitiated) {
+                let reader = DjayProLibraryReader(masterMusic: folder, tagReader: AVTagReader())
+                if let playlist {
+                    let report = try await reader.read(playlist)
+                    return (report.matched, report.missing.count)
+                }
+                return (try await reader.scan(), 0)
+            }.value
+            masterMusic = folder
+            UserDefaults.standard.set(folder, forKey: "masterMusic")
+            djayVerification = (tracks.count, missing, playlist?.lastPathComponent ?? "Folder scan")
+            let retained = library.tracks.filter { playlist != nil || $0.source != .djayPro }
+            setLibrary(tracks + retained, save: true)
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     func clearLibrary() {
+        djayVerification = nil
         setLibrary([], save: true)
         librarySummary = "No library loaded yet"
     }
@@ -260,6 +290,32 @@ final class AppModel {
 
     // MARK: Exports
 
+    private func exportDjay(_ sheet: PrepSheet, plan: ExportPlan) async {
+        let bookingID = sheet.event.bookingId
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Export for djay Pro"
+        panel.message = "Choose a destination for both M3U8 and XML. Existing files will be preserved."
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        djayExports[bookingID] = nil
+        let root = masterMusic
+        do {
+            let report = try await Task.detached {
+                try DjayProExporter.export(plan, masterMusic: root, to: folder)
+            }.value
+            errorMessage = nil
+            notice = report.files.isEmpty ? "No selected tracks verified in \(root.path). No files saved."
+                : "Saved djay Pro M3U8 and XML in \(folder.path)."
+            guard sheets[bookingID] == sheet, root == masterMusic else { return }
+            djayExports[bookingID] = report
+            if !report.files.isEmpty && report.missingCount == 0 {
+                await sendPrepStatus(bookingID, exportName: plan.name, targets: [.djayPro])
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     func exportToSerato(_ bookingID: String) async {
         guard let sheet = sheets[bookingID] else { return }
         let plan = ExportPlan(sheet: sheet)
@@ -279,6 +335,7 @@ final class AppModel {
         let plan = ExportPlan(sheet: sheet)
         let text: String, ext: String
         switch target {
+        case .djayPro: await exportDjay(sheet, plan: plan); return
         case .m3u: text = M3UWriter.render(plan.all); ext = "m3u8"
         case .rekordbox: text = RekordboxXMLWriter.render(plan); ext = "xml"
         case .csv: text = CSVPrepSheetWriter.render(sheet); ext = "csv"

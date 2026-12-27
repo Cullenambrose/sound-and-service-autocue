@@ -145,6 +145,7 @@ def source_identity(file):
 
 def verify(state):
     entries, proofs = [], {}
+    vanished = set()
     for position, entry in enumerate(state["crate"]["entries"], 1):
         file = entry["selected_file"]
         reason = ""
@@ -164,6 +165,8 @@ def verify(state):
                         raise OSError("Source bytes differ from the reviewed hash; rescan and review.")
                     proofs[key] = (before, "")
                 except OSError as error:
+                    if isinstance(error, FileNotFoundError):
+                        vanished.add(key)
                     proofs[key] = (None, str(error) or type(error).__name__)
             reason = proofs[key][1]
         entries.append({
@@ -175,6 +178,14 @@ def verify(state):
             "content_hash": file["content_hash"] if file else None,
             "eligible": not bool(reason), "reason": reason,
         })
+        # Keep successful bundle manifests unchanged. A stale review can mean
+        # either a missing source or changed bytes, which need different actions.
+        if reason:
+            entries[-1]["local_missing"] = (
+                entry["match_state"] == "missing"
+                or (entry["match_state"] == "stale" and not file)
+                or bool(file and (file["state"] in {"missing", "offline"} or file["id"] in vanished))
+            )
     return entries, proofs
 
 

@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import PrepCore
 
-/// One gig: the client's picks, what was found, and three actions.
+/// One gig: the client's picks, what was found, and export options.
 struct PrepView: View {
     @Environment(AppModel.self) private var model
     let sheet: PrepSheet
@@ -84,6 +84,11 @@ struct PrepView: View {
                 .disabled(!event.canWriteCrates || sheet.exportOrder.isEmpty || busy)
                 .help("Writes crates under Booth Buddy in Serato. Your other crates and your library are not changed.")
 
+                Button(ExportTarget.djayPro.label) { run { await model.saveFile(.djayPro, bookingID: event.bookingId) } }
+                    .buttonStyle(CobaltSecondaryButtonStyle())
+                    .disabled(sheet.exportOrder.isEmpty || busy || model.isLoadingLibrary)
+                    .help("Save M3U8 and XML using verified Master Music paths.")
+
                 Menu {
                     Button(ExportTarget.rekordbox.label) { run { await model.saveFile(.rekordbox, bookingID: event.bookingId) } }
                     Button(ExportTarget.m3u.label) { run { await model.saveFile(.m3u, bookingID: event.bookingId) } }
@@ -96,6 +101,11 @@ struct PrepView: View {
                 .disabled(busy)
 
                 if busy { ProgressView().controlSize(.small) }
+            }
+            if let report = model.djayExports[event.bookingId] {
+                Text("djay Pro · \(report.files.isEmpty ? "Nothing saved" : "M3U8 + XML") · \(model.masterMusic.path)")
+                    .font(.caption).foregroundStyle(.secondary)
+                DjayBadges(matched: report.matchedCount, missing: report.missingCount + sheet.missing.count)
             }
         }
     }

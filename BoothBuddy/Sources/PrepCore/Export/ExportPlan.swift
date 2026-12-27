@@ -1,13 +1,14 @@
 import Foundation
 
 public enum ExportTarget: String, Codable, CaseIterable, Sendable {
-    case serato, rekordbox, m3u, csv
+    case serato, rekordbox, djayPro, m3u, csv
 
     public var label: String {
         switch self {
         case .serato: return "Serato crates"
         case .rekordbox: return "rekordbox playlist"
-        case .m3u: return "Playlist file (djay, VirtualDJ, Engine DJ)"
+        case .djayPro: return "Export for djay Pro"
+        case .m3u: return "Playlist file (VirtualDJ, Engine DJ)"
         case .csv: return "Prep sheet (CSV)"
         }
     }

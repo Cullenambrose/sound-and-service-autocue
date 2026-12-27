@@ -6,7 +6,7 @@ public enum M3UWriter {
         var lines = ["#EXTM3U"]
         for track in tracks {
             let seconds = track.durationSeconds.map { Int($0.rounded()) } ?? -1
-            let label = track.displayName.replacingOccurrences(of: "\n", with: " ")
+            let label = track.displayName.components(separatedBy: .newlines).joined(separator: " ")
             lines.append("#EXTINF:\(seconds),\(label)")
             lines.append(track.path)
         }

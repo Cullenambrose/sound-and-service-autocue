@@ -279,15 +279,18 @@ class WebServerTests(unittest.TestCase):
         self.assertFalse(preview["manifest"]["ready"])
         self.assertEqual(preview["manifest"]["included"], 0)
         self.assertIn("stale", preview["manifest"]["entries"][0]["reason"])
+        self.assertTrue(preview["manifest"]["entries"][0]["local_missing"])
         self.assertEqual(self.catalog_post("personal/export/download", download)[0], 409)
         self.assertEqual(self.catalog_post("decide", {**decision, "request_id": "export-clear", "base_revision": 1,
                                                     "file_id": None, "content_hash": None})[0], 200)
         preview, _ = self.export_preview(request)
         self.assertIn("missing", preview["manifest"]["entries"][0]["reason"])
+        self.assertTrue(preview["manifest"]["entries"][0]["local_missing"])
         with server.connect() as db:
             db.execute("DELETE FROM catalog_match_decisions")
         preview, _ = self.export_preview(request)
         self.assertIn("unreviewed", preview["manifest"]["entries"][0]["reason"])
+        self.assertFalse(preview["manifest"]["entries"][0]["local_missing"])
         self.assertEqual(self.catalog_post("personal/save", {**body, "request_id": "empty", "base_revision": 1,
                                                            "entries": []})[0], 200)
         preview, download = self.export_preview({**request, "base_revision": 2})
@@ -304,6 +307,7 @@ class WebServerTests(unittest.TestCase):
             db.execute("UPDATE library_files SET size=?,mtime_ns=?,ctime_ns=?", server.catalog.signature(value))
         preview, download = self.export_preview(request)
         self.assertIn("bytes differ", preview["manifest"]["entries"][0]["reason"])
+        self.assertFalse(preview["manifest"]["entries"][0]["local_missing"])
         self.assertEqual(self.catalog_post("personal/export/download", download)[0], 409)
         self.assertFalse((server.DATA / "exports").exists())
 

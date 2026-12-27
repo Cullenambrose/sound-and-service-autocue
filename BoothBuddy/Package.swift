@@ -18,7 +18,7 @@ var targets: [Target] = [
     ),
     .testTarget(
         name: "PrepCoreTests",
-        dependencies: ["PrepCore"],
+        dependencies: ["PrepCore", "LibraryImport"],
         resources: [.copy("Fixtures")]
     ),
     .testTarget(

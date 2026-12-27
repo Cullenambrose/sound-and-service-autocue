@@ -22,10 +22,15 @@ public struct FolderScanner: Sendable {
         var files: [String] = []
         while let relative = enumerator.nextObject() as? String {
             let name = (relative as NSString).lastPathComponent
-            if name.hasPrefix(".") { continue }
-            if relative.contains("_Serato_") || relative.contains("PIONEER") { continue }
-            guard Self.audioExtensions.contains((name as NSString).pathExtension.lowercased()) else { continue }
-            files.append((root as NSString).appendingPathComponent(relative))
+            if name.hasPrefix(".") || name == "_Serato_" || name == "PIONEER" {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard Self.audioExtensions.contains((name as NSString).pathExtension.lowercased()),
+                  enumerator.fileAttributes?[.type] as? FileAttributeType == .typeRegular else { continue }
+            let path = (root as NSString).appendingPathComponent(relative)
+            guard fileManager.isReadableFile(atPath: path) else { continue }
+            files.append(path)
             if files.count >= maxFiles { break }
         }
         return files.sorted()

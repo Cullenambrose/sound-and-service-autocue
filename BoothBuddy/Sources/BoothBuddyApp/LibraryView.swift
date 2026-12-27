@@ -18,6 +18,34 @@ struct LibraryView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
 
+            VStack(alignment: .leading, spacing: 9) {
+                Label("djay Pro / Master Music", systemImage: "music.note.house").font(.headline)
+                Text(model.masterMusic.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                HStack {
+                    Button("Use Master Music") {
+                        Task { await model.loadDjay(folder: model.masterMusic) }
+                    }.buttonStyle(CobaltPrimaryButtonStyle())
+                    Button("Choose folder…") {
+                        if let url = pick(file: false, djay: true) { Task { await model.loadDjay(folder: url) } }
+                    }
+                    Button("Import CSV, M3U8 or XML…") {
+                        if let url = pick(file: true, djay: true) {
+                            Task { await model.loadDjay(folder: model.masterMusic, playlist: url) }
+                        }
+                    }
+                }
+                if let result = model.djayVerification {
+                    Text("Checked against Master Music · \(result.source)").font(.caption).lineLimit(1)
+                    DjayBadges(matched: result.matched, missing: result.missing)
+                } else {
+                    Text("Scan or import to verify local paths.").font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = model.errorMessage { Text(error).font(.caption).foregroundStyle(CobaltTheme.error) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(CobaltCard())
+            .disabled(model.isLoadingLibrary)
+
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                 sourceButton("Serato", detail: seratoDetail, symbol: "opticaldisc") {
                     Task { await model.loadSerato() }
@@ -35,7 +63,7 @@ struct LibraryView: View {
             HStack {
                 if model.isLoadingLibrary { ProgressView().controlSize(.small); Text("Reading your library...") }
                 Spacer()
-                if model.library.count > 0 {
+                if model.library.count > 0 && !model.isLoadingLibrary {
                     Button("Clear") { model.clearLibrary() }.buttonStyle(CobaltSecondaryButtonStyle()).help("Forget the songs Booth Buddy has read. Your files are not touched.")
                 }
                 Button("Done") { dismiss() }.buttonStyle(CobaltPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
@@ -71,15 +99,34 @@ struct LibraryView: View {
         .buttonStyle(.plain)
     }
 
-    private func pick(file: Bool) -> URL? {
+    private func pick(file: Bool, djay: Bool = false) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = file
         panel.canChooseDirectories = !file
         panel.allowsMultipleSelection = false
+        if djay {
+            if file {
+                panel.allowedContentTypes = ["csv", "m3u", "m3u8", "xml"].compactMap { UTType(filenameExtension: $0) }
+            } else { panel.directoryURL = model.masterMusic }
+            panel.message = file ? "Choose a djay Pro playlist export." : "Choose your Master Music folder."
+            return panel.runModal() == .OK ? panel.url : nil
+        }
         if file { panel.allowedContentTypes = [.xml] }
         panel.message = file ? "Choose the XML file you exported from rekordbox (File > Export Collection in xml format)."
                              : "Choose a folder with your music."
         return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+struct DjayBadges: View {
+    let matched: Int
+    let missing: Int
+
+    var body: some View {
+        HStack {
+            CobaltStatusBadge(title: "\(matched) matched locally", symbol: "checkmark.circle", color: CobaltTheme.ready)
+            CobaltStatusBadge(title: "\(missing) missing", symbol: "exclamationmark.triangle", color: CobaltTheme.warning)
+        }
     }
 }
 

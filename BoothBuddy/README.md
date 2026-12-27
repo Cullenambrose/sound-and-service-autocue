@@ -16,7 +16,7 @@ This folder is a self-contained Swift package. It does not need the Python servi
 | Part | What it does | Builds on |
 |---|---|---|
 | `PrepCore` | Contract models, same-song matcher, picking the right file, the prep list, exports (Serato crates, rekordbox XML, M3U, CSV) | Linux and macOS |
-| `LibraryImport` | Reads the DJ's library: Serato `database V2`, a rekordbox collection XML, or a music folder. Read only. | Linux and macOS |
+| `LibraryImport` | Reads the DJ's library: Serato `database V2`, rekordbox XML, djay Pro exports or a music folder. Read only. | Linux and macOS |
 | `PrepSync` | Talks to the booking platform: device pairing, the events feed, prep reports | Linux and macOS |
 | `BoothBuddyApp` | The SwiftUI window, Keychain storage, AVFoundation tag reading | macOS 14+ only |
 
@@ -49,6 +49,12 @@ client wants clean only, lossless before compressed, and never a file Serato mar
 missing. Close-but-unsure matches are offered for the DJ to confirm, never picked
 automatically. Do-not-play songs found in the library are listed and kept out.
 
+For djay Pro, open **Library → djay Pro / Master Music**. Use the preset
+(`~/Music/Master Music`) or choose a different folder. Import a CSV, M3U, M3U8 or
+DJ_PLAYLISTS XML to verify its entries against that folder. Booth Buddy checks
+paths first, then filenames, then normalized artist and title. Ambiguous entries
+stay unresolved. Only matched tracks enter the library.
+
 **4. Export.** One parent list for the whole set plus one per moment (in run-of-show
 order), Must play and Play if possible:
 - Serato: crates under `Booth Buddy` in `_Serato_/Subcrates`, on each drive that
@@ -56,7 +62,11 @@ order), Must play and Play if possible:
   `Booth Buddy%%...` crates are ever created, replaced or removed; the database and
   other crates are never touched.
 - rekordbox: an import XML (load it under rekordbox xml in rekordbox).
-- djay, VirtualDJ, Engine DJ and others: an M3U8 playlist.
+- **Export for djay Pro** saves a whole-set M3U8 with absolute paths and an XML
+  file with the set and its groups. Choose a destination without same-named files.
+  Prep skips files outside Master Music and unavailable files. If no selected files
+  verify, it saves nothing. Check the counts and audition the result before the gig.
+- VirtualDJ, Engine DJ and others can use the standalone M3U8 playlist.
 - A CSV prep sheet with every pick, its moment, time, status and file.
 
 **5. Report back.** After an export of a confirmed plan, Booth Buddy sends a prep

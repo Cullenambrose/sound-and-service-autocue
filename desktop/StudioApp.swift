@@ -729,6 +729,7 @@ struct NativeExportEntry: Codable, Equatable {
     let eligible: Bool
     let reason: String
     let path: String?
+    let localMissing: Bool?
 }
 
 struct NativeExportManifest: Codable, Equatable {
@@ -2514,20 +2515,30 @@ struct LibraryScanCard: View {
                     .disabled(isScanning)
                 Button("Choose…", action: chooseFolder)
                     .disabled(isScanning)
+                Button("Use Master Music") {
+                    let process = ProcessInfo.processInfo
+                    let home: URL
+                    if process.arguments.contains("--synthetic-data") || process.arguments.contains("--ui-testing") {
+                        guard let fixture = process.environment["AUTOCUE_DESKTOP_DATA"], fixture.hasPrefix("/") else { return }
+                        home = URL(fileURLWithPath: fixture, isDirectory: true)
+                    } else {
+                        home = FileManager.default.homeDirectoryForCurrentUser
+                    }
+                    let path = home.appendingPathComponent("Music/Master Music", isDirectory: true).path
+                    rootPath = path
+                    beginScan(path)
+                }
+                .disabled(isScanning)
+                .accessibilityIdentifier("library-use-master-music")
             }
             HStack {
+                Label("djay Pro", systemImage: "music.note.house").foregroundStyle(BoothBrand.cobalt)
+                Text("Scan Master Music read-only. Booth Buddy supports M3U8, XML and CSV playlists.")
+                    .foregroundStyle(.secondary)
+            }.font(.caption)
+            HStack {
                 Button {
-                    isScanning = true
-                    scanMessage = "Starting scan…"
-                    controller.scan(path: rootPath) { result in
-                        isScanning = false
-                        switch result {
-                        case let .success(message):
-                            scanMessage = message
-                        case let .failure(error):
-                            scanMessage = error.localizedDescription
-                        }
-                    }
+                    beginScan(rootPath)
                 } label: {
                     Label(isScanning ? "Starting…" : "Start scan", systemImage: "play.fill")
                 }
@@ -2553,6 +2564,20 @@ struct LibraryScanCard: View {
         }
         .padding(18)
         .modifier(StudioCard(radius: 14))
+    }
+
+    private func beginScan(_ path: String) {
+        isScanning = true
+        scanMessage = "Starting scan…"
+        controller.scan(path: path) { result in
+            isScanning = false
+            switch result {
+            case let .success(message):
+                scanMessage = message
+            case let .failure(error):
+                scanMessage = error.localizedDescription
+            }
+        }
     }
 
     private func chooseFolder() {
@@ -4866,6 +4891,20 @@ struct NativeCrateExportView: View {
             if let preview {
                 Text("\(preview.manifest.requested) requested · \(preview.manifest.eligible) verified · \(preview.manifest.blocked) blocked")
                     .font(.caption.weight(.medium)).accessibilityIdentifier("native-export-counts")
+                HStack {
+                    let missing = preview.manifest.entries.filter {
+                        $0.localMissing == true
+                    }.count
+                    Text("\(preview.manifest.eligible) matched locally")
+                        .foregroundStyle(BoothBrand.ready).padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(BoothBrand.ready.opacity(0.12), in: Capsule())
+                    Text("\(missing) missing")
+                        .foregroundStyle(BoothBrand.warningText).padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(BoothBrand.warning.opacity(0.15), in: Capsule())
+                    if preview.manifest.blocked > missing {
+                        Text("\(preview.manifest.blocked - missing) need review")
+                    }
+                }.font(.caption.weight(.semibold))
                 ForEach(preview.manifest.blockers, id: \.self) { Text($0).font(.caption).foregroundStyle(BoothBrand.error) }
                 ForEach(Array(preview.manifest.entries.enumerated()), id: \.offset) { _, entry in
                     if !entry.eligible {
@@ -4916,7 +4955,7 @@ struct NativeCrateExportView: View {
                         }
                     }.accessibilityIdentifier("native-export-\(target.rawValue)").disabled(busy || !preview.manifest.ready)
                 }
-                Text("rekordbox and djay exports use a new XML playlist with exact ordered memberships and filename labels. No audio, cues or beatgrids are included. Import and playback in those apps still need validation on your installed versions.")
+                Text("For djay Pro, use the M3U8 and CSV in the ZIP or export XML directly. Both rekordbox and djay exports use a new XML playlist with exact ordered memberships and filename labels. No audio, cues or beatgrids are included. Import and playback in those apps still need validation on your installed versions.")
                     .font(.caption).foregroundStyle(.secondary)
 
             }

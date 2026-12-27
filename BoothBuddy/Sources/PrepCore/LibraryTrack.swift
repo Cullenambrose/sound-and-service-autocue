@@ -1,8 +1,8 @@
 import Foundation
 
-/// One audio file the DJ owns, from Serato, rekordbox, a Music app export or a folder scan.
+/// One audio file the DJ owns, from Serato, rekordbox, djay Pro, a Music app export or a folder scan.
 public struct LibraryTrack: Codable, Equatable, Hashable, Sendable, Identifiable {
-    public enum Source: String, Codable, Sendable { case serato, rekordbox, folder, appleMusic }
+    public enum Source: String, Codable, Sendable { case serato, rekordbox, djayPro, folder, appleMusic }
 
     public var id: String { path }
     /// Absolute POSIX path on this Mac, e.g. `/Volumes/Gigs/Pop/Song.mp3`.
