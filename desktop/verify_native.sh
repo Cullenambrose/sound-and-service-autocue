@@ -19,6 +19,10 @@ finish() {
     for log in native-model-tests.log preflight-tests.log serato-acceptance-tests.log \
       node.log backend.log native-build.log native.log native-retry.log release.log release-preflight.json; do
       [[ -f "$results_dir/$log" ]] || continue
+      if [[ "$log" == native.log || "$log" == native-retry.log ]]; then
+        printf '\n===== %s (failed UI tests and diagnostics) =====\n' "$log"
+        LC_ALL=C grep -Ei 'Test Case .* failed|: (fatal )?error:|XCTAssert|XCTFail|Failed to |caught .*exception|Assertion Failure' "$results_dir/$log" || :
+      fi
       printf '\n===== %s (last 160 lines) =====\n' "$log"
       tail -n 160 "$results_dir/$log" || :
     done
