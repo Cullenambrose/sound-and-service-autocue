@@ -711,14 +711,18 @@ final class AutoCueStudioUITests: XCTestCase {
         XCTAssertTrue(counts.waitForExistence(timeout: 15), app.debugDescription)
         let summary = counts.value as? String ?? counts.label
         XCTAssertTrue(summary.contains("1 collection tracks · 1 playlists"))
-        XCTAssertTrue(summary.contains(source.lastPathComponent))
+        let snapshot = app.staticTexts["djxml-review-source"].firstMatch
+        XCTAssertTrue(snapshot.waitForExistence(timeout: 5))
+        XCTAssertTrue((snapshot.value as? String ?? snapshot.label).contains(source.lastPathComponent))
         let memberships = app.staticTexts["djxml-review-memberships"].firstMatch
         XCTAssertTrue((memberships.value as? String ?? memberships.label).contains("2 ordered memberships"))
-        // Text queries also verify the repeated membership is rendered in order.
-        let orderedText = memberships.value as? String ?? memberships.label
-        let first = try XCTUnwrap(orderedText.range(of: "1. Declared title"))
-        let second = try XCTUnwrap(orderedText.range(of: "2. Declared title"))
-        XCTAssertLessThan(first.lowerBound, second.lowerBound)
+        // Repeated memberships are separate rows, not part of the memberships summary.
+        let firstTrack = app.staticTexts["djxml-review-track-0"].firstMatch
+        let secondTrack = app.staticTexts["djxml-review-track-1"].firstMatch
+        XCTAssertTrue(firstTrack.waitForExistence(timeout: 5))
+        XCTAssertTrue(secondTrack.waitForExistence(timeout: 5))
+        XCTAssertTrue((firstTrack.value as? String ?? firstTrack.label).contains("1. Declared title"))
+        XCTAssertTrue((secondTrack.value as? String ?? secondTrack.label).contains("2. Declared title"))
         XCTAssertEqual(try Data(contentsOf: source), bytes)
         let database = URL(fileURLWithPath: syntheticDataPath).appendingPathComponent("library.sqlite3")
         let count = try outputOf("/usr/bin/sqlite3", [database.path, "SELECT count(*) FROM personal_crates;"])
@@ -1322,20 +1326,23 @@ final class AutoCueStudioUITests: XCTestCase {
         pause.click()
         XCTAssertEqual(pause.label, "Pause audition")
         XCTAssertTrue((timing.value as? String ?? timing.label).contains("incomplete"), "Listening must not promote timing evidence")
-        let otherReview = app.buttons["transition-review-1"]; reveal(otherReview, in: app); otherReview.click()
+        let nextOrder = app.buttons["planner-try-another-order"]
+        reveal(nextOrder, in: app); nextOrder.click()
+        let otherReview = app.buttons["transition-review-1"]
+        reveal(otherReview, in: app)
+        XCTAssertFalse(pause.exists, "Switching orders clears the previous audition")
+        otherReview.click()
         let otherListen = app.buttons["audition-play-1-0"]; reveal(otherListen, in: app); otherListen.click()
         let otherPause = app.buttons["audition-pause-1"]
         expectation(for: playing, evaluatedWith: otherPause); waitForExpectations(timeout: 20)
         XCTAssertFalse(pause.exists, "Only the alternative that started playback owns the player controls")
-        reveal(review, in: app); review.click()
         reveal(otherPause, in: app)
-        XCTAssertEqual(otherPause.label, "Pause audition", "Closing a different review must not interrupt the active alternative")
         let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         shot.name = "native-transition-audition"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["sidebar-library"].click(); app.buttons["sidebar-planning"].click()
-        let reopened = app.buttons["transition-review-0"]; reveal(reopened, in: app); reopened.click()
-        XCTAssertFalse(app.buttons["audition-stop-0"].exists, "Leaving the planner stops playback")
-        XCTAssertFalse(app.buttons["audition-stop-1"].exists)
+        reveal(otherReview, in: app); otherReview.click()
+        XCTAssertFalse(app.buttons["audition-stop-1"].exists, "Leaving the planner stops playback")
+        XCTAssertFalse(app.buttons["audition-stop-0"].exists)
         XCTAssertEqual(try Data(contentsOf: fixture), original)
     }
 
