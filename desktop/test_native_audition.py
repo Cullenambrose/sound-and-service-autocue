@@ -18,6 +18,7 @@ class NativeAuditionTransportTests(unittest.TestCase):
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.root = Path(cls.temporary.name)
         source = Path(__file__).with_name("StudioApp.swift").read_text()
+        harmonizer = source[:source.index("#if !HARMONIZER_ONLY")]
         models = source[source.index("// Native models"):source.index("struct CrateSummary:")]
         transport = source[source.index("// Memory-only, bounded audio"):source.index("@MainActor\nfinal class NativeAuditionPlayer:")]
         harness = '''
@@ -33,7 +34,7 @@ Task {
 RunLoop.main.run()
 '''
         swift = cls.root / "main.swift"
-        swift.write_text("import Foundation\nimport CryptoKit\n" + models + transport + harness)
+        swift.write_text(harmonizer + "import CryptoKit\n" + models + transport + harness)
         cls.binary = cls.root / "download"
         result = subprocess.run(["xcrun", "swiftc", "-module-cache-path", str(cls.root / "modules"), str(swift), "-o", str(cls.binary)], capture_output=True, text=True, timeout=120)
         if result.returncode:
