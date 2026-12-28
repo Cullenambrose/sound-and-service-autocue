@@ -189,22 +189,17 @@ final class AutoCueStudioUITests: XCTestCase {
         }
 
         func replacePolicy(with text: String) {
-            // The newly revealed TextEditor can be hittable before it becomes first responder.
-            let focused = NSPredicate(format: "hasKeyboardFocus == true")
+            // An editable NSTextView can report Disabled. Send keys to the first
+            // responder and verify the value instead of relying on private focus state.
             let matches = NSPredicate(format: "value == %@", text)
             for attempt in 0..<3 {
                 app.activate()
-                if attempt == 0 {
-                    policy.click()
-                } else {
-                    reveal(policy, in: app)
-                    policy.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-                }
-                let focus = XCTNSPredicateExpectation(predicate: focused, object: policy)
-                guard XCTWaiter.wait(for: [focus], timeout: 2) == .completed else { continue }
-                policy.typeKey("a", modifierFlags: .command)
-                guard focused.evaluate(with: policy) else { continue }
-                policy.typeText(text)
+                if attempt > 0 { reveal(policy, in: app) }
+                let center = policy.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                center.click() // The first click may only activate the window.
+                center.click()
+                app.typeKey("a", modifierFlags: .command)
+                app.typeText(text)
                 let updated = XCTNSPredicateExpectation(predicate: matches, object: policy)
                 if XCTWaiter.wait(for: [updated], timeout: 2) == .completed { return }
             }
