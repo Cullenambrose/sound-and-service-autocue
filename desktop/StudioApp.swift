@@ -3100,18 +3100,27 @@ struct NativeTransitionReview: View {
 struct PlannerJSONEditor: View {
     let title: String
     @Binding var text: String
+    @FocusState private var editorFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption.weight(.semibold))
             TextEditor(text: $text)
+                .font(.system(.body, design: .monospaced))
+                .frame(height: 120)
+                .focused($editorFocused)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier(title == "Event data" ? "planner-event-json" : "planner-policy-json")
-                .font(.system(.body, design: .monospaced))
-                .frame(minHeight: 120)
                 .padding(6)
-                .background(BoothBrand.canvas, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+                .background {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(BoothBrand.canvas)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+                        .allowsHitTesting(false)
+                }
+                // Focus the editor even for clicks in its padding, preserving native text selection.
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { editorFocused = true })
         }
         .frame(maxWidth: .infinity)
     }

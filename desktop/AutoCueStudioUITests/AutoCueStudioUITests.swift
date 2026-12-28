@@ -179,31 +179,26 @@ final class AutoCueStudioUITests: XCTestCase {
             let advanced = app.buttons["planner-advanced-toggle"]
             reveal(advanced, in: app)
             clickWhenReady(advanced)
-            reveal(policy, in: app)
-            if let expected {
-                let matches = NSPredicate(format: "value == %@", expected)
-                let updated = XCTNSPredicateExpectation(predicate: matches, object: policy)
-                XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 15), .completed,
-                               "Expected planner policy \(expected), got \(String(describing: policy.value))")
-            }
+            reveal(policy, in: app, requireFullHeight: true)
+            if let expected { assertPolicy(expected) }
+        }
+
+        func assertPolicy(_ expected: String) {
+            let matches = NSPredicate(format: "value == %@", expected)
+            let updated = XCTNSPredicateExpectation(predicate: matches, object: policy)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 15), .completed,
+                           "Expected planner policy \(expected), got \(String(describing: policy.value))")
         }
 
         func replacePolicy(with text: String) {
-            // An editable NSTextView can report Disabled. Send keys to the first
-            // responder and verify the value instead of relying on private focus state.
-            let matches = NSPredicate(format: "value == %@", text)
-            for attempt in 0..<3 {
-                app.activate()
-                if attempt > 0 { reveal(policy, in: app) }
-                let center = policy.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-                center.click() // The first click may only activate the window.
-                center.click()
-                app.typeKey("a", modifierFlags: .command)
-                app.typeText(text)
-                let updated = XCTNSPredicateExpectation(predicate: matches, object: policy)
-                if XCTWaiter.wait(for: [updated], timeout: 2) == .completed { return }
-            }
-            XCTFail("Could not set planner policy to \(text) after 3 attempts. \(policy.debugDescription)")
+            app.activate()
+            // Click inside the first line, then send keys to the window's first responder.
+            let firstLine = policy.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 10, dy: 10))
+            firstLine.click()
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText(text)
+            assertPolicy(text)
         }
 
         clickWhenReady(app.buttons["sidebar-planning"])
@@ -322,16 +317,18 @@ final class AutoCueStudioUITests: XCTestCase {
     }
 
     @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, requireFullHeight: Bool = false) {
         XCTAssertTrue(element.waitForExistence(timeout: 15))
         let scroll = app.scrollViews["workspace-scroll"]
         for _ in 0..<20 {
             let viewport = scroll.frame.intersection(app.windows.firstMatch.frame).insetBy(dx: 2, dy: 6)
-            let center = CGPoint(x: element.frame.midX, y: element.frame.midY)
-            if element.isHittable && viewport.contains(center) { return }
-            // SwiftUI can report a clipped control as hittable. Reveal its center,
-            // including controls above the current scroll position.
-            scroll.scroll(byDeltaX: 0, deltaY: center.y < viewport.minY ? 350 : -350)
+            let frame = element.frame
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            // A clipped editor can be hittable while its first line is offscreen.
+            let top = requireFullHeight ? frame.minY : center.y
+            let bottom = requireFullHeight ? frame.maxY : center.y
+            if element.isHittable && viewport.contains(center) && top >= viewport.minY && bottom <= viewport.maxY { return }
+            scroll.scroll(byDeltaX: 0, deltaY: top < viewport.minY ? 350 : -350)
         }
         XCTFail("Control could not be revealed: \(element.debugDescription)")
     }
@@ -850,12 +847,22 @@ final class AutoCueStudioUITests: XCTestCase {
         XCTAssertTrue(revealExport.isEnabled)
         let receipt = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         receipt.name = "native-\(target)-saved-export-location"; receipt.lifetime = .keepAlways; add(receipt)
-        // Finder is opened only by this explicit action; restore app focus for the save refusal.
-        revealExport.click(); app.activate()
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10))
+        // Give the asynchronous reveal a chance to finish even if Finder never reports foreground.
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        clickWhenReady(revealExport)
+        _ = finder.wait(for: .runningForeground, timeout: 5)
+        app.activate()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        if !app.wait(for: .runningForeground, timeout: 2) {
+            app.activate()
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+                .withOffset(CGVector(dx: 0, dy: 12)).click()
+        }
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         submitExport(export, in: app)
-        _ = waitForExportRefusal(in: app)
+        let error = waitForExportRefusal(in: app)
+        XCTAssertTrue((error.value as? String ?? error.label).contains("The destination already exists"))
         XCTAssertFalse(app.buttons["native-export-reveal"].firstMatch.exists, "Failed save must not retain a success action")
         XCTAssertEqual(try Data(contentsOf: destination), bytes)
         XCTAssertEqual(try Data(contentsOf: fixture), original)
