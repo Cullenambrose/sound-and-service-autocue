@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Booth Buddy · Prep &amp; Live demo</title>
+  <link rel="stylesheet" href="/setlist.css">
+  <script src="/setlist.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Skip to event workspace</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="mark">S&amp;S</span><span>Booth Buddy<small>YOUR EVENT. YOUR CALL.</small></span></a>
+    <span class="demo-label">SYNTHETIC DEMO / LOCAL ONLY</span>
+  </header>
+  <main id="workspace" tabindex="-1">
+    <div class="event-heading">
+      <div><h1 id="event-name">Demo wedding</h1><p id="workspace-scope" class="muted">First dance · Exact local files · Synthetic data only</p></div>
+      <span class="review-stamp">DESIGN REVIEW PENDING<br><strong>95/100 required before shipping</strong></span>
+    </div>
+    <nav class="tabs" aria-label="Event workspace"><button id="prep-tab" aria-current="page">01 &nbsp; Prep</button><button id="live-tab">02 &nbsp; Live</button></nav>
+    <div id="status" class="sr-only" role="status" aria-live="polite"></div>
+    <div id="error" role="alert" tabindex="-1" hidden></div>
+    <div id="recovery" hidden><button id="retry-pending" class="secondary">Retry exact pending action</button><button id="reconcile" class="dismiss">Reload saved session to reconcile</button></div>
+    <section id="prep-screen" aria-label="Prep">
+      <div class="section-heading workspace-heading"><h2>Prep your event crate</h2><div class="save-actions"><span id="prep-progress"></span><button id="save-prep" class="primary">Save Prep crate</button><button id="export-prep" class="secondary">Export playlist</button><a id="download" href="/api/export" download hidden>Download saved export</a></div></div>
+      <nav class="workspace-jumps" aria-label="Prep sections"><a href="#prep-sources">Sources &amp; tracks</a><a href="#prep-set">Working set</a><a href="#prep-decisions">Request decisions <span id="decision-total" class="count"></span></a></nav>
+      <div class="prep-layout">
+      <aside id="prep-sources" class="source-column" aria-label="Sources and eligible tracks" tabindex="-1">
+      <div class="column-heading"><span class="eyebrow">01 / SOURCES</span><h3>Your starting point</h3></div>
+      <details class="review-panel" id="serato-import">
+        <summary>Import a Serato playlist <span class="request-sub">Preview first. Source files stay untouched.</span></summary>
+        <p id="serato-help" class="muted">Select a static .crate and its database snapshot, or use the invented sample below. This demo accepts only /Demo/ track references. Preview does not save or replace your set.</p>
+        <form id="serato-form">
+          <label for="serato-crate">Static .crate snapshot</label><input id="serato-crate" type="file" accept=".crate" required>
+          <label for="serato-database">Matching database V2 snapshot</label><input id="serato-database" type="file" required>
+          <label for="serato-volume">Original volume root for relative references</label><input id="serato-volume" value="/" required>
+          <button type="submit" class="secondary">Preview selected snapshots</button>
+        </form>
+        <button id="serato-sample" class="secondary">Preview synthetic sample</button>
+        <div id="serato-preview" tabindex="-1" hidden>
+          <h3>Import preview</h3><p id="serato-preview-summary" class="muted"></p>
+          <ol id="serato-preview-rows" class="seed-list"></ol>
+          <p>Accepting replaces the working imported source, not your saved export. Duplicates and source order are retained; matched event requests and cues are appended.</p>
+          <button id="serato-accept" class="primary">Use as starting set</button>
+        </div>
+      </details>
+      <details class="review-panel" id="portable-import">
+        <summary>Import a file or personal set</summary>
+        <p class="muted">Synthetic metadata only: strict CSV, M3U/M3U8, or an existing catalog/personal-set handoff. No audio paths are opened.</p>
+        <form id="portable-form">
+          <label for="portable-format">Format</label><select id="portable-format"><option value="csv">CSV metadata</option><option value="m3u">M3U / M3U8 paths</option><option value="catalog">Catalog / personal-set JSON</option></select>
+          <label for="portable-name">Starting-set name</label><input id="portable-name" required maxlength="200" value="Synthetic starting set">
+          <label for="portable-crate">Catalog crate ID (JSON only)</label><input id="portable-crate" maxlength="200">
+          <label for="portable-file">Selected synthetic file</label><input id="portable-file" type="file" accept=".csv,.m3u,.m3u8,.json" required>
+          <p class="muted">CSV header: id,title,artist,path,version. M3U unknown paths retain missing metadata, never filename guesses.</p>
+          <button type="submit" class="secondary">Preview portable starting set</button>
+        </form>
+        <div id="portable-preview" tabindex="-1" hidden><p id="portable-note"></p><ol id="portable-rows"></ol><button id="portable-accept" class="primary">Use portable starting set</button></div>
+      </details>
+      <section class="review-panel" aria-label="Recommendation scope">
+        <h3>Build mode</h3>
+        <label for="prep-mode">Candidate scope</label><select id="prep-mode"><option value="seed">Start from playlist order</option><option value="source">Recommend from imported source only</option><option value="library">Use available synthetic library</option></select>
+        <button id="apply-mode" class="secondary">Apply build mode</button>
+        <p id="scope-note" class="muted"></p>
+      </section>
+      <details class="review-panel"><summary>Library snapshot &amp; multiple files</summary><p id="library-counts"></p><p class="muted">Shared song identity groups only. Versions and repeated playlist memberships are legitimate; nothing is deleted or moved.</p><div id="duplicate-report"></div></details>
+      <section class="crate-panel" aria-label="Eligible track browser">
+        <h3>Eligible tracks</h3><p id="eligible-help" class="muted">Shared-engine recommendations, not your whole library. Import a starting set to add files.</p>
+        <label for="eligible-search">Filter title, artist or version</label><input id="eligible-search" type="search" placeholder="Find an eligible track" maxlength="200" aria-controls="eligible-tracks">
+        <p id="eligible-count" class="muted" role="status" aria-live="polite"></p>
+        <div id="eligible-tracks" class="eligible-list"></div>
+      </section>
+      </aside>
+      <div id="prep-set" class="set-column" tabindex="-1">
+      <div class="column-heading"><span class="eyebrow">02 / WORKING SET</span><h3>The exact files you will export</h3></div>
+      <section class="crate-panel" aria-label="Prep crate">
+        <div class="section-heading"><h3>Event crate <span id="crate-count" class="count"></span></h3><button id="edit-seed" class="secondary" hidden>Edit starting-set order</button></div>
+        <p id="prep-order-note" class="muted">Ordered by the shared setlist engine. Every row keeps its original file.</p>
+        <p id="verify" class="verification-note muted"></p>
+        <details id="planning-panel"><summary>Phase and duration plan</summary><div id="phase-totals"></div>
+          <form id="target-form"><label for="target-phase">Phase target</label><select id="target-phase"><option value="unassigned">Unassigned</option><option value="ceremony">Ceremony</option><option value="dinner">Dinner</option><option value="first_dance">First dance</option><option value="dancing">Dancing</option></select><label for="target-minutes">Target minutes</label><input id="target-minutes" type="number" min="0" max="1440" step="1" required><button class="secondary">Save duration target</button></form>
+          <button id="sequence-preview" class="secondary">Preview suggested sequence</button>
+          <div id="sequence-result" hidden tabindex="-1"><p id="sequence-note"></p><ol id="sequence-rows"></ol><button id="sequence-accept" class="primary">Accept suggested sequence</button></div>
+        </details>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable Prep files"><table><caption class="sr-only">Exact files in working crate order</caption><thead><tr><th scope="col">#</th><th scope="col">SONG / ARTIST</th><th scope="col">EXACT VERSION / FILE</th><th scope="col">WHY IT'S HERE</th></tr></thead><tbody id="prep-tracks"></tbody></table></div>
+      </section>
+      <details id="seed-workspace" class="review-panel" hidden>
+        <summary>Edit starting-set order <span class="request-sub">Move or remove individual memberships. Repeated songs stay distinct.</span></summary>
+        <p id="seed-source" class="muted"></p>
+        <p class="muted">Unavailable, blocked or conflicting files stay visible until you remove them. Matched event requests and cues are appended automatically. No imported entry is marked played.</p>
+        <ol id="seed-memberships" class="seed-list" tabindex="-1" aria-label="Editable imported memberships"></ol>
+        <label for="seed-add-file">Add a shared-engine recommendation</label><select id="seed-add-file"></select>
+        <button id="seed-add" class="secondary">Add to working set</button>
+        <a href="/api/serato/catalog" download="06-serato-catalog.json">Download source catalog snapshot</a>
+      </details>
+      </div>
+      <aside id="prep-decisions" class="decision-column" aria-label="Request decisions and missing songs" tabindex="-1">
+      <div class="column-heading"><span class="eyebrow">03 / DECISIONS</span><h3>Resolve before you save</h3></div>
+      <section class="review-panel" aria-label="Prep needs review">
+        <div class="section-heading"><h3>Needs review <span id="review-count" class="count"></span></h3><span class="muted">Your decisions, never a guess.</span></div>
+        <div id="prep-review" role="group" tabindex="-1" aria-label="Remaining Prep decisions"></div>
+        <div id="out-of-pool" role="status"></div>
+      </section>
+      <details class="review-panel" id="acquisition-panel">
+        <summary>Find missing songs <span id="acquisition-count"></span></summary>
+        <p class="muted">Search links open the provider's own website. Where a search URL is unverified, copy the text and search there yourself. No accounts are connected, no availability is claimed, and nothing is downloaded or added to your crate.</p>
+        <div id="acquisition-queue"></div>
+        <details id="acquisition-intake">
+          <summary id="acquisition-title">Reconcile synthetic acquired metadata</summary>
+          <p id="acquisition-help" class="muted">Select one invented JSON track record: id, title, artist, path under /Demo/, optional version. No audio is inspected. Preview uses the shared engine; acceptance refreshes only this demo's metadata. Saved Prep is not replaced.</p>
+          <form id="acquisition-form">
+            <label for="acquisition-request">Pending request</label><select id="acquisition-request" required></select>
+            <label id="acquisition-file-label" for="acquisition-file">Synthetic track JSON</label><input id="acquisition-file" type="file" accept=".json,application/json" required>
+            <div id="selected-acquisition" hidden><label for="acquisition-path">Explicitly selected acquired file</label><select id="acquisition-path"></select></div>
+            <button type="submit" class="secondary">Preview selected metadata</button>
+            <button type="button" id="acquisition-sample" class="secondary">Preview invented matching sample</button>
+          </form>
+          <div id="acquisition-preview" tabindex="-1" hidden>
+            <h4>Shared-engine preview</h4>
+            <p id="acquisition-preview-note"></p>
+            <ul id="acquisition-preview-changes"></ul>
+            <pre id="acquisition-preview-track" class="file-path"></pre>
+            <p class="muted">Acceptance does not confirm ambiguous or wrong-version requests. Review those separately. Save again to replace an older saved crate.</p>
+            <button id="acquisition-accept" class="primary">Accept synthetic metadata</button>
+          </div>
+        </details>
+        <p class="muted">Provider list based on <a href="https://www.cratehackers.com/" target="_blank" rel="noopener noreferrer">Crate Hackers' published integrations</a>. Their download integrations are not integrations in this app. Beatsource has moved to Beatport.</p>
+      </details>
+      </aside>
+      </div>
+    </section>
+    <section id="live-screen" aria-label="Live" hidden>
+      <div class="section-heading workspace-heading"><h2>Live requests &amp; recommendations</h2><div class="live-shortcuts"><span class="safe-label">Saved Prep stays unchanged.</span><a href="#live-recommendations">Jump to recommendations</a></div></div>
+      <div class="live-layout">
+        <div class="live-sidebar">
+        <details id="guest-entry" class="guest-panel">
+          <summary>Add guest request<span class="request-sub">First name + song. No account or sign-in.</span></summary>
+          <form id="guest-form">
+            <label for="guest-name">First name</label><input id="guest-name" name="first_name" required maxlength="80" autocomplete="given-name" placeholder="Demo guest">
+            <label for="guest-email">Email <span class="muted">(optional)</span></label><input id="guest-email" name="email" type="email" maxlength="254" autocomplete="email" placeholder="demo@example.test">
+            <label for="guest-song">Song</label><input id="guest-song" name="song" required maxlength="200" placeholder="e.g. Summer (Dirty)">
+            <button type="submit" class="primary">Check request</button>
+          </form>
+          <p class="boundary-note">Synthetic demo only. No music, tag or Serato writes.</p>
+        </details>
+        <section class="review-panel" aria-label="DJ request list"><div class="section-heading"><h3>DJ request list</h3><span class="count" id="guest-count"></span></div><div id="live-requests" role="group" tabindex="-1" aria-label="Guest request decisions"></div></section>
+        </div>
+        <section id="live-recommendations" class="crate-panel live-recommendations" tabindex="-1" aria-label="Live recommendations"><div class="section-heading"><h3>Up next, your choice</h3></div><p class="muted">Played songs and do-not-play are excluded.</p><div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable Live recommendations"><table><caption class="sr-only">Live recommendations in shared engine order</caption><thead><tr><th scope="col">#</th><th scope="col">SONG / ARTIST</th><th scope="col">EXACT VERSION / FILE</th><th scope="col">WHY IT'S HERE</th><th scope="col">PLAYED</th></tr></thead><tbody id="live-tracks"></tbody></table></div></section>
+      </div>
+    </section>
+    <footer>ENGINE-POWERED · HUMAN-CONFIRMED <span>Review candidate only — not approved for production.</span></footer>
+  </main>
+</body>
+</html>

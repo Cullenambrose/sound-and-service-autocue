@@ -1,0 +1,220 @@
+{
+  "contract_version": "2.1.0",
+  "generated_at": "2026-12-22T20:00:00.000Z",
+  "organization": {
+    "id": "7b0b5d0e-4a8e-4f6e-9a3f-1c2d3e4f5a6b",
+    "name": "Example DJ Co"
+  },
+  "events": [
+    {
+      "booking_id": "550e8400-e29b-41d4-a716-446655440000",
+      "event_date": "2027-03-14",
+      "timezone": "America/Los_Angeles",
+      "start_time": "17:00",
+      "duration_hours": 5,
+      "event_type": "wedding",
+      "client_first_name": "Sarah",
+      "planner_status": "locked",
+      "plan_updated_at": "2027-03-10T18:22:00.000Z",
+      "music": {
+        "must_play": [
+          {
+            "id": "s1",
+            "title": "Mr. Brightside",
+            "artist": "The Killers"
+          },
+          {
+            "id": "s2",
+            "title": "September",
+            "artist": "Earth, Wind & Fire",
+            "version": "Intro"
+          },
+          {
+            "id": "s3",
+            "title": "Yeah!",
+            "artist": "Usher feat. Lil Jon & Ludacris"
+          },
+          {
+            "id": "s4",
+            "title": "A Song Nobody Has",
+            "artist": "Invented Artist"
+          }
+        ],
+        "play_if_possible": [
+          {
+            "id": "s5",
+            "title": "Uptown Funk",
+            "artist": "Mark Ronson ft. Bruno Mars"
+          }
+        ],
+        "do_not_play": [
+          {
+            "id": "s6",
+            "title": "Cha Cha Slide",
+            "artist": "DJ Casper",
+            "notes": "Please no line dances"
+          }
+        ],
+        "moments": [
+          {
+            "id": "moment-1",
+            "kind": "Entrance",
+            "title": "Grand entrance",
+            "time": "6:00 PM",
+            "order": 1,
+            "song": null,
+            "song_text": "Crazy in Love - Beyonce",
+            "cue": {
+              "fade": "cut",
+              "seconds": 45
+            },
+            "notes": null
+          },
+          {
+            "id": "moment-2",
+            "kind": "First Dance",
+            "title": "First dance",
+            "time": "6:15 PM",
+            "order": 2,
+            "song": {
+              "id": "sm1",
+              "title": "Can't Help Falling in Love",
+              "artist": "Elvis Presley",
+              "version": "Clean",
+              "moment": "First dance"
+            },
+            "song_text": null,
+            "cue": {
+              "fade": "fade",
+              "seconds": 150
+            },
+            "notes": "Fade at 2:30"
+          },
+          {
+            "id": "moment-3",
+            "kind": "Parent dances",
+            "title": "Parent dances",
+            "time": null,
+            "order": 3,
+            "song": null,
+            "song_text": null,
+            "cue": null,
+            "notes": null
+          },
+          {
+            "id": "moment-4",
+            "kind": "Cake",
+            "title": "Cake cutting",
+            "time": "8:00 PM",
+            "order": 4,
+            "song": null,
+            "song_text": null,
+            "cue": null,
+            "notes": null
+          },
+          {
+            "id": "moment-5",
+            "kind": "Last dance",
+            "title": "Last dance",
+            "time": null,
+            "order": 5,
+            "song": null,
+            "song_text": null,
+            "cue": null,
+            "notes": null
+          }
+        ]
+      },
+      "preferences": {
+        "clean_edits_only": true,
+        "guest_request_policy": "dj_discretion",
+        "genres": {
+          "Country": "never",
+          "Motown": "lots"
+        },
+        "playlist_links": [
+          {
+            "url": "https://open.spotify.com/playlist/example",
+            "label": "Cocktail hour"
+          }
+        ],
+        "notes": null
+      },
+      "plan_fingerprint": "489470a1b8abbd72",
+      "last_prep": {
+        "prepared_at": "2027-03-08T20:00:00.000Z",
+        "matched_count": 6,
+        "missing_count": 1,
+        "export_name": "2027-03-14 Sarah wedding",
+        "device_name": "Studio Mac"
+      },
+      "changed_since_last_prep": true,
+      "changes_since_last_prep": {
+        "added": [
+          {
+            "list": "maybe",
+            "label": "Mark Ronson ft. Bruno Mars - Uptown Funk"
+          }
+        ],
+        "removed": [],
+        "moved": []
+      }
+    },
+    {
+      "booking_id": "6fa459ea-ee8a-3ca4-894e-db77e160355e",
+      "event_date": "2027-04-02",
+      "timezone": "America/Los_Angeles",
+      "start_time": null,
+      "duration_hours": null,
+      "event_type": "party",
+      "client_first_name": "Jordan",
+      "planner_status": "in_progress",
+      "plan_updated_at": null,
+      "music": {
+        "must_play": [],
+        "play_if_possible": [],
+        "do_not_play": [],
+        "moments": [
+          {
+            "id": "moment-1",
+            "kind": "Grand entrance",
+            "title": "Grand entrance",
+            "time": null,
+            "order": 1,
+            "song": null,
+            "song_text": null,
+            "cue": null,
+            "notes": null
+          },
+          {
+            "id": "moment-2",
+            "kind": "Toast or cake",
+            "title": "Toast or cake",
+            "time": null,
+            "order": 2,
+            "song": null,
+            "song_text": null,
+            "cue": null,
+            "notes": null
+          },
+          {
+            "id": "moment-3",
+            "kind": "Last song",
+            "title": "Last song",
+            "time": null,
+            "order": 3,
+            "song": null,
+            "song_text": null,
+            "cue": null,
+            "notes": null
+          }
+        ]
+      },
+      "preferences": null,
+      "plan_fingerprint": "4e3953b8bd4a8e62",
+      "last_prep": null,
+      "changed_since_last_prep": false,
+      "changes_since_last_prep": null
+    }
+  ]
+}

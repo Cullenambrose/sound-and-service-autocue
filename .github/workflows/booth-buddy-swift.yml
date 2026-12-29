@@ -1,0 +1,40 @@
+name: Booth Buddy Swift package
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'BoothBuddy/**'
+      - '.github/workflows/booth-buddy-swift.yml'
+permissions:
+  contents: read
+concurrency:
+  group: booth-buddy-swift-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: swift:6.0-noble
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test the libraries
+        working-directory: BoothBuddy
+        run: swift test
+  macos:
+    # Builds the SwiftUI app target too, which Linux can't.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Show toolchain
+        run: swift --version
+      - name: Build everything, including the Mac app
+        working-directory: BoothBuddy
+        run: swift build
+      - name: Test
+        working-directory: BoothBuddy
+        run: swift test

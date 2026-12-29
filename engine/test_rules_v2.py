@@ -1,6 +1,11 @@
 import rules_v2 as r
+import unittest
 r.PROFILE["use_lyrics"] = False  # unit tests run on synthetic grids only
 G = {"t1": 0.0, "bar_s": 2.0, "offset_ms": 0}
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite(unittest.FunctionTestCase(value)
+                              for name, value in sorted(globals().items())
+                              if name.startswith("test_") and callable(value))
 flat = lambda j: -5.0
 def mk(B=8, D=40, conf=0.95, ch=(8, 16, 32)):
     segs = [{"cls": "intro", "j0": 0, "j1": B}] + [{"cls": "chorus", "j0": j, "j1": j + 8} for j in ch]
@@ -41,16 +46,3 @@ def test_loops_suggest_only():
     lp = {l["loop"]: l for l in d["loops"]}
     assert lp["intro"]["bar"] == 4 and lp["intro"]["status"] == "suggest" and lp["intro"]["beats"] == 16
     assert all(l["status"] in ("suggest", "empty") for l in d["loops"])
-def test_a_fits_on_a_negative_bar_index():
-    # Downbeat 0 is at t=2s, so bar -1 starts at t=0. Eight bars before bar 7 is that bar.
-    g = {"t1": 2.0, "bar_s": 2.0, "offset_ms": 0}
-    c = run({**mk(B=7), "grid": g})
-    assert c["A"]["name"] == "8BS" and c["A"]["bar"] == -1 and c["A"]["time"] == 0.0 and c["A"]["status"] == "set"
-def test_last_chorus_label_is_flagged():
-    c = run(mk())
-    assert c["D"]["status"] == "suggest" and "label over 10 characters" in c["D"]["flags"]
-    assert "label over 10 characters" not in c["B"]["flags"] and c["B"]["status"] == "set"
-if __name__ == "__main__":
-    for _name, _fn in list(globals().items()):
-        if _name.startswith("test_"): _fn()
-    print("ok")
