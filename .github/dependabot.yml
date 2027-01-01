@@ -1,0 +1,53 @@
+# Weekly grouped version updates and grouped security updates.
+# Ecosystems present: pip, swift, github-actions. No npm manifests in this repo.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories:
+      - "/"
+      - "/web"
+      - "/desktop"
+      - "/docs/google-handover"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      pip-version-updates:
+        applies-to: version-updates
+        group-by: dependency-name
+        patterns:
+          - "*"
+      pip-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: swift
+    directory: "/BoothBuddy"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      swift-version-updates:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      swift-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      github-actions-version-updates:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      github-actions-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
